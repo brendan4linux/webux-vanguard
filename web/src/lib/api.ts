@@ -28,6 +28,22 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** Multipart upload (used for CSV/XLSX import). */
+export async function upload<T>(path: string, file: File): Promise<T> {
+  const fd = new FormData();
+  fd.append('file', file);
+  const res = await fetch(path, {
+    method: 'POST', credentials: 'same-origin', body: fd,
+    headers: { 'X-Requested-With': 'vanguard' },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event(SESSION_LOST));
+    throw new ApiError(res.status, data?.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
 export const api = {
   get:    <T>(path: string)                 => request<T>('GET', path),
   post:   <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
@@ -62,6 +78,8 @@ export interface FleetNode {
   fingerprint: string;
   tags: string[];
   notes: string;
+  credential_id: number | null;
+  credential_name: string;
   created_at: number;
   created_by: string;
   status: 'unknown' | 'online' | 'offline' | 'error';
@@ -75,4 +93,27 @@ export interface FleetNode {
 export interface AuditEntry {
   id: number; ts: number; operator: string; action: string;
   target: string; detail: string; ip: string; success: boolean;
+}
+
+export interface Credential {
+  id: number; name: string; notes: string; created_at: number;
+  created_by: string; rotated_at: number; node_count: number;
+}
+
+export interface CertInfo {
+  fingerprint: string; subject: string; issuer: string; not_after: string; self_signed: boolean;
+}
+
+/** A server found by discovery or read from an import file (not yet enrolled). */
+export interface Candidate {
+  line?: number;
+  name: string;
+  url: string;
+  fingerprint: string;
+  tags: string[];
+  notes: string;
+  error?: string;
+  cert?: CertInfo;
+  is_webux: boolean;
+  existing?: string;
 }

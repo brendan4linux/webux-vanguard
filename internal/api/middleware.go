@@ -111,7 +111,14 @@ func csrfGuard(next http.Handler) http.Handler {
 			writeError(w, http.StatusForbidden, "cross-origin request refused")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		limit := int64(64 << 10)
+		switch r.URL.Path {
+		case "/api/nodes/import/parse":
+			limit = maxImportBytes + 64<<10 // file upload
+		case "/api/nodes/bulk":
+			limit = 1 << 20 // up to 1000 servers
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }

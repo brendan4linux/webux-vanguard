@@ -9,6 +9,10 @@
       items: [
         { href: '#/',      icon: '⬛', label: 'Overview' },
         { href: '#/nodes', icon: '◫', label: 'Servers' },
+        ...(isAdmin() ? [
+          { href: '#/bulk',        icon: '⇨', label: 'Bulk Add' },
+          { href: '#/credentials', icon: '◆', label: 'Credentials' },
+        ] : []),
       ],
     },
     ...(isAdmin() ? [{

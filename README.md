@@ -16,6 +16,10 @@ What works today:
 - **Server inventory**: enrol Webux nodes by URL, pinned TLS certificate fingerprint and
   API token. Vanguard polls each node's `/api/system/info` and `/api/system/stats` and shows
   a fleet overview (status, CPU/memory/disk, tags, filter).
+- **Shared credentials**: store one Webux token (e.g. a fleet-wide SSO bypass token) once,
+  use it for many servers, and rotate it in one place.
+- **Bulk add**: scan IPv4 ranges (up to a /22) for Webux servers, or import a CSV/XLSX list,
+  review each certificate, and enrol them all with a shared credential.
 - **Audit log** of every sign-in attempt and operator action.
 
 Not yet: bulk actions (service restarts, package upgrades, health-check push), live
@@ -36,6 +40,20 @@ Sign in, scan the QR code, save your recovery codes, then go to **Servers → Ad
 2. Compare the fingerprint with the one on the node:
    `openssl x509 -in /var/lib/webux/webux.crt -noout -fingerprint -sha256`
 3. Paste the node's Webux API token (today: its `bypass_token`, see below).
+
+### Adding many servers
+
+1. **Credentials → Add credential**: paste the token your servers share (sent as `X-Webux-Token`;
+   works for Webux's bypass token and `wxt_…` service tokens).
+2. **Bulk Add → Network discovery**: enter ranges like `10.0.0.0/24, 10.0.1.10-10.0.1.40`. Discovery only
+   does a TLS handshake and loads the login page; no token is sent.
+   Or **Import CSV / Excel**: a header row with an `address` (or url / ip / host) column, plus optional
+   `name`, `port` (default 8989), `tags`, `notes`, `fingerprint`. If `fingerprint` is given, it must match.
+3. Tick the servers, choose the credential, confirm you trust the listed certificates, and enrol.
+
+A shared token is only as safe as the least-trusted server holding it: anything presenting a
+certificate you accept during bulk enrolment receives it. Prefer importing fingerprints from your
+config management, and rotate the credential if any server is compromised.
 
 ### Admin CLI (run on the Vanguard host)
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type FleetNode } from '$lib/api';
+  import { api, type Credential, type FleetNode } from '$lib/api';
   import { ago, dateTime, fingerprint, statusBadge } from '$lib/format';
   import { isAdmin, noteFleet } from '$lib/session.svelte';
 
@@ -11,7 +11,9 @@
   // Add / edit modal
   let editing = $state<FleetNode | null>(null);
   let open = $state(false);
-  let form = $state({ name: '', url: '', fingerprint: '', token: '', tags: '', notes: '' });
+  let form = $state({ name: '', url: '', fingerprint: '', token: '', tags: '', notes: '', credential_id: null as number | null });
+  let creds = $state<Credential[]>([]);
+  let useShared = $state(false);
   let probe = $state<{ fingerprint: string; subject: string; issuer: string; not_after: string; self_signed: boolean } | null>(null);
   let verified = $state(false);
   let busy = $state(false);
@@ -23,17 +25,23 @@
     catch (e: any) { error = e.message; }
     finally { loading = false; }
   }
-  onMount(load);
+  onMount(async () => {
+    await load();
+    if (isAdmin()) creds = await api.get<Credential[]>('/api/credentials').catch(() => []);
+  });
 
   function openAdd() {
     editing = null; probe = null; verified = false; formError = ''; confirmDelete = false;
-    form = { name: '', url: 'https://', fingerprint: '', token: '', tags: '', notes: '' };
+    form = { name: '', url: 'https://', fingerprint: '', token: '', tags: '', notes: '', credential_id: creds[0]?.id ?? null };
+    useShared = creds.length > 0;
     open = true;
   }
 
   function openEdit(n: FleetNode) {
     editing = n; probe = null; verified = true; formError = ''; confirmDelete = false;
-    form = { name: n.name, url: n.url, fingerprint: n.fingerprint, token: '', tags: n.tags.join(', '), notes: n.notes };
+    form = { name: n.name, url: n.url, fingerprint: n.fingerprint, token: '', tags: n.tags.join(', '), notes: n.notes,
+      credential_id: n.credential_id ?? creds[0]?.id ?? null };
+    useShared = n.credential_id !== null;
     open = true;
   }
 
@@ -53,7 +61,8 @@
     if (!verified) { formError = 'Confirm that you have checked the certificate fingerprint.'; return; }
     busy = true; formError = '';
     const body = {
-      name: form.name, url: form.url, fingerprint: form.fingerprint, token: form.token,
+      name: form.name, url: form.url, fingerprint: form.fingerprint,
+      token: useShared ? '' : form.token, credential_id: useShared ? form.credential_id : null,
       tags: form.tags.split(',').map(t => t.trim()).filter(Boolean), notes: form.notes,
     };
     try {
@@ -80,7 +89,10 @@
     <div class="subtitle">enrolled Webux nodes · TLS pinned by certificate fingerprint</div>
   </div>
   <div class="actions">
-    {#if isAdmin()}<button class="btn btn-primary" onclick={openAdd}>+ Add server</button>{/if}
+    {#if isAdmin()}
+      <a class="btn" href="#/bulk">⇨ Bulk add</a>
+      <button class="btn btn-primary" onclick={openAdd}>+ Add server</button>
+    {/if}
   </div>
 </div>
 
@@ -93,7 +105,7 @@
     <div class="empty">No servers yet.{#if isAdmin()} Use “Add server” to enrol a Webux node.{/if}</div>
   {:else}
     <table class="data-table">
-      <thead><tr><th>Name</th><th>Status</th><th>URL</th><th>Host</th><th>Tags</th><th>Last seen</th><th>Added</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Status</th><th>URL</th><th>Host</th><th>Tags</th><th>Credential</th><th>Last seen</th><th>Added</th><th></th></tr></thead>
       <tbody>
         {#each nodes as n (n.id)}
           <tr>
@@ -102,6 +114,7 @@
             <td class="mono">{n.url}</td>
             <td>{n.info?.hostname ?? '—'}</td>
             <td>{#each n.tags as t}<span class="badge badge-blue" style="margin-right:0.25rem">{t}</span>{/each}</td>
+            <td class="mono">{n.credential_name || 'own token'}</td>
             <td>{ago(n.last_seen_at)}</td>
             <td title={dateTime(n.created_at)}>{n.created_by}</td>
             <td style="text-align:right">{#if isAdmin()}<button class="btn btn-ghost" onclick={() => openEdit(n)}>Edit</button>{/if}</td>
@@ -153,10 +166,21 @@
         </div>
 
         <div class="field">
-          <label for="n-token">Webux API token</label>
-          <input id="n-token" type="password" class="input" bind:value={form.token} autocomplete="off"
-            placeholder={editing ? 'leave blank to keep the current token' : 'X-Webux-Token value'} />
-          <span class="hint">Stored encrypted; never shown again. Today this is Webux's bypass token, which has full access to that server.</span>
+          <span class="label">Webux token</span>
+          <div class="seg">
+            <button class:on={useShared} onclick={() => (useShared = true)} disabled={!creds.length}
+              title={creds.length ? '' : 'Add one under Credentials first'}>Shared credential</button>
+            <button class:on={!useShared} onclick={() => (useShared = false)}>Token for this server</button>
+          </div>
+          {#if useShared}
+            <select class="input" bind:value={form.credential_id} aria-label="Shared credential">
+              {#each creds as c}<option value={c.id}>{c.name} ({c.node_count} servers)</option>{/each}
+            </select>
+          {:else}
+            <input id="n-token" type="password" class="input" bind:value={form.token} autocomplete="off" aria-label="Token"
+              placeholder={editing && editing.credential_id === null ? 'leave blank to keep the current token' : 'X-Webux-Token value'} />
+          {/if}
+          <span class="hint">Stored encrypted; never shown again. A bypass token has full access to the server.</span>
         </div>
         <div class="field">
           <label for="n-tags">Tags</label>
@@ -192,4 +216,13 @@
 .k { color: var(--text-tertiary); display: inline-block; width: 4.5rem; }
 .check { display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem !important; color: var(--text-primary) !important; margin-top: 0.3rem; cursor: pointer; }
 .hint code { font-size: 0.68rem; }
+.seg { display: flex; gap: 0; margin-bottom: 0.35rem; }
+.seg button {
+  flex: 1; padding: 0.35rem 0.5rem; background: var(--bg-raised); border: 1px solid var(--border-default);
+  color: var(--text-secondary); font-size: 0.78rem; cursor: pointer; font-family: var(--font-sans);
+}
+.seg button:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.seg button:last-child { border-radius: 0 var(--r-md) var(--r-md) 0; border-left: none; }
+.seg button.on { background: var(--accent-dim); color: var(--accent); border-color: var(--accent); }
+.seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 </style>

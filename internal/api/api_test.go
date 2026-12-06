@@ -15,10 +15,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -272,6 +275,9 @@ func fakeWebux(t *testing.T, token string, tokenUses *int32, cert ...tls.Certifi
 		http.Error(w, `{"error":"unauthorized"}`, 401)
 		return false
 	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<!doctype html><html><head><title>Webux</title></head><body></body></html>`)
+	})
 	mux.HandleFunc("/api/system/info", func(w http.ResponseWriter, r *http.Request) {
 		if authed(w, r) {
 			fmt.Fprint(w, `{"hostname":"web-01","distro":"debian","arch":"amd64"}`)
@@ -377,4 +383,92 @@ func TestNodeInventoryAndPinnedPolling(t *testing.T) {
 		t.Fatal("node.create not in audit log")
 	}
 	_ = context.Background
+}
+
+func TestSharedCredentialDiscoveryAndBulkEnrol(t *testing.T) {
+	h := newHarness(t)
+	h.auth.CreateOperator("admin", "correct-horse-battery", auth.RoleAdmin)
+	h.enrol(h.cli, "admin", "correct-horse-battery")
+
+	var uses int32
+	node := fakeWebux(t, "fleet-wide-token", &uses)
+	nodeURL, _ := url.Parse(node.URL)
+	port, _ := strconv.Atoi(nodeURL.Port())
+
+	code, b := h.call("POST", "/api/credentials", map[string]string{"name": "fleet-sso", "token": "fleet-wide-token"})
+	if code != 201 {
+		t.Fatalf("create credential: %d %v", code, b)
+	}
+	if _, leaked := b["token"]; leaked {
+		t.Fatal("credential token returned")
+	}
+	credID := b["id"].(float64)
+
+	// Discovery: anonymous, finds the fake Webux on loopback.
+	code, b = h.call("POST", "/api/nodes/discover", map[string]any{"targets": "127.0.0.1", "ports": []int{port}})
+	if code != 200 {
+		t.Fatalf("discover: %d %v", code, b)
+	}
+	cands := b["candidates"].([]any)
+	if len(cands) != 1 {
+		t.Fatalf("want 1 candidate, got %v", cands)
+	}
+	c := cands[0].(map[string]any)
+	if c["is_webux"] != true || c["url"] != node.URL {
+		t.Fatalf("candidate: %v", c)
+	}
+	if atomic.LoadInt32(&uses) != 0 {
+		t.Fatal("discovery must not send the token")
+	}
+	fp := c["cert"].(map[string]any)["fingerprint"].(string)
+
+	// Import file preview flags a wrong fingerprint.
+	body := &bytes.Buffer{}
+	mw := multipart.NewWriter(body)
+	fw, _ := mw.CreateFormFile("file", "servers.csv")
+	fmt.Fprintf(fw, "name,url,fingerprint\nweb-a,%s,%s\nweb-b,%s,%s\n", node.URL, fp, node.URL, strings.Repeat("ab", 32))
+	mw.Close()
+	req, _ := http.NewRequest("POST", h.srv.URL+"/api/nodes/import/parse", body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Requested-With", "vanguard")
+	resp, err := h.cli.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("import parse: %v %v", err, resp.StatusCode)
+	}
+	var preview struct{ Candidates []nodes.Candidate }
+	json.NewDecoder(resp.Body).Decode(&preview)
+	resp.Body.Close()
+	if len(preview.Candidates) != 2 || preview.Candidates[0].Error != "" || !strings.Contains(preview.Candidates[1].Error, "does not match") {
+		t.Fatalf("preview: %+v", preview.Candidates)
+	}
+
+	// Bulk enrol with the shared credential.
+	code, b = h.call("POST", "/api/nodes/bulk", map[string]any{
+		"credential_id": credID,
+		"nodes": []map[string]any{
+			{"name": "web-a", "url": node.URL, "fingerprint": fp, "tags": []string{"lab"}},
+			{"name": "web-a", "url": node.URL, "fingerprint": fp},
+		},
+	})
+	if code != 200 || b["created"].(float64) != 1 {
+		t.Fatalf("bulk: %d %v", code, b)
+	}
+	id := int(b["results"].([]any)[0].(map[string]any)["node"].(map[string]any)["id"].(float64))
+	code, b = h.call("POST", fmt.Sprintf("/api/nodes/%d/poll", id), nil)
+	if b["status"] != "online" || b["credential_name"] != "fleet-sso" {
+		t.Fatalf("poll via credential: %v", b)
+	}
+
+	// Rotating the credential changes the token every node uses.
+	h.call("PUT", fmt.Sprintf("/api/credentials/%d", int(credID)), map[string]string{"name": "fleet-sso", "token": "rotated-token"})
+	time.Sleep(300 * time.Millisecond) // let the async PollAll finish
+	code, b = h.call("POST", fmt.Sprintf("/api/nodes/%d/poll", id), nil)
+	if b["status"] != "error" || !strings.Contains(b["last_error"].(string), "401") {
+		t.Fatalf("after rotation the old cookie session/token should not be used: %v", b)
+	}
+
+	// A credential in use can't be deleted.
+	if code, _ := h.call("DELETE", fmt.Sprintf("/api/credentials/%d", int(credID)), nil); code != 400 {
+		t.Fatalf("delete in-use credential: %d", code)
+	}
 }

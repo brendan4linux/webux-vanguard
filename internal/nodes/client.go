@@ -166,6 +166,9 @@ func (c *Client) do(ctx context.Context, method, path string, withToken bool) (*
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "webux-vanguard")
+	// Webux service tokens attribute requests to this actor in its audit log;
+	// older Webux builds ignore the header.
+	req.Header.Set("X-Webux-Actor", "vanguard")
 	if withToken {
 		req.Header.Set("X-Webux-Token", c.token)
 	}

@@ -31,6 +31,8 @@ type Node struct {
 	Fingerprint  string          `json:"fingerprint"`
 	Tags         []string        `json:"tags"`
 	Notes        string          `json:"notes"`
+	CredentialID *int64          `json:"credential_id"`   // shared credential, or nil = own token
+	Credential   string          `json:"credential_name"` // its name, for display
 	CreatedAt    int64           `json:"created_at"`
 	CreatedBy    string          `json:"created_by"`
 	Status       string          `json:"status"`
@@ -43,12 +45,14 @@ type Node struct {
 
 // Input is what an admin supplies to create or edit a node.
 type Input struct {
-	Name        string   `json:"name"`
-	URL         string   `json:"url"`
-	Fingerprint string   `json:"fingerprint"`
-	Token       string   `json:"token"` // empty on edit = keep existing
-	Tags        []string `json:"tags"`
-	Notes       string   `json:"notes"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Fingerprint string `json:"fingerprint"`
+	Token       string `json:"token"` // empty on edit = keep existing
+	// CredentialID selects a shared credential instead of a per-node token.
+	CredentialID *int64   `json:"credential_id"`
+	Tags         []string `json:"tags"`
+	Notes        string   `json:"notes"`
 }
 
 // Store persists nodes; tokens are sealed with the secrets box.
@@ -75,8 +79,11 @@ func (in *Input) normalise(requireToken bool) error {
 	}
 	in.Fingerprint = fp
 	in.Token = strings.TrimSpace(in.Token)
-	if requireToken && in.Token == "" {
-		return errors.New("a Webux API token is required")
+	if in.CredentialID != nil && in.Token != "" {
+		return errors.New("choose either a shared credential or a per-server token, not both")
+	}
+	if requireToken && in.Token == "" && in.CredentialID == nil {
+		return errors.New("a Webux API token or shared credential is required")
 	}
 	if len(in.Token) > 512 {
 		return errors.New("token is too long")
@@ -101,19 +108,25 @@ func (in *Input) normalise(requireToken bool) error {
 	return nil
 }
 
-const nodeCols = `id, name, url, fingerprint, tags, notes, created_at, created_by, status,
-	last_seen_at, last_polled_at, last_error, info_json, stats_json`
+const nodeCols = `n.id, n.name, n.url, n.fingerprint, n.tags, n.notes, n.credential_id, COALESCE(c.name, ''),
+	n.created_at, n.created_by, n.status, n.last_seen_at, n.last_polled_at, n.last_error, n.info_json, n.stats_json`
+
+const nodeFrom = ` FROM nodes n LEFT JOIN credentials c ON c.id = n.credential_id`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
 	var tags, info, stats string
-	err := row.Scan(&n.ID, &n.Name, &n.URL, &n.Fingerprint, &tags, &n.Notes, &n.CreatedAt, &n.CreatedBy,
+	var cred sql.NullInt64
+	err := row.Scan(&n.ID, &n.Name, &n.URL, &n.Fingerprint, &tags, &n.Notes, &cred, &n.Credential, &n.CreatedAt, &n.CreatedBy,
 		&n.Status, &n.LastSeenAt, &n.LastPolledAt, &n.LastError, &info, &stats)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if cred.Valid {
+		n.CredentialID = &cred.Int64
 	}
 	n.Tags = []string{}
 	if tags != "" {
@@ -124,7 +137,7 @@ func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 }
 
 func (s *Store) List() ([]Node, error) {
-	rows, err := s.DB.Query(`SELECT ` + nodeCols + ` FROM nodes ORDER BY name`)
+	rows, err := s.DB.Query(`SELECT ` + nodeCols + nodeFrom + ` ORDER BY n.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +154,7 @@ func (s *Store) List() ([]Node, error) {
 }
 
 func (s *Store) Get(id int64) (*Node, error) {
-	return scanNode(s.DB.QueryRow(`SELECT `+nodeCols+` FROM nodes WHERE id=?`, id))
+	return scanNode(s.DB.QueryRow(`SELECT `+nodeCols+nodeFrom+` WHERE n.id=?`, id))
 }
 
 // Create enrols a node. The token is sealed bound to the new row's id.
@@ -149,13 +162,16 @@ func (s *Store) Create(in Input, by string) (*Node, error) {
 	if err := in.normalise(true); err != nil {
 		return nil, err
 	}
+	if err := s.checkCredential(in.CredentialID); err != nil {
+		return nil, err
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO nodes (name, url, fingerprint, token_enc, tags, notes, created_at, created_by)
-		VALUES (?,?,?,x'',?,?,?,?)`, in.Name, in.URL, in.Fingerprint, strings.Join(in.Tags, ","), in.Notes, time.Now().Unix(), by)
+	res, err := tx.Exec(`INSERT INTO nodes (name, url, fingerprint, token_enc, credential_id, tags, notes, created_at, created_by)
+		VALUES (?,?,?,x'',?,?,?,?,?)`, in.Name, in.URL, in.Fingerprint, in.CredentialID, strings.Join(in.Tags, ","), in.Notes, time.Now().Unix(), by)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return nil, ErrExists
@@ -163,12 +179,14 @@ func (s *Store) Create(in Input, by string) (*Node, error) {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	sealed, err := s.Box.Seal([]byte(in.Token), tokenAAD(id))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(`UPDATE nodes SET token_enc=? WHERE id=?`, sealed, id); err != nil {
-		return nil, err
+	if in.CredentialID == nil {
+		sealed, err := s.Box.Seal([]byte(in.Token), tokenAAD(id))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`UPDATE nodes SET token_enc=? WHERE id=?`, sealed, id); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -186,9 +204,17 @@ func (s *Store) Update(id int64, in Input) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	reset := cur.URL != in.URL || cur.Fingerprint != in.Fingerprint || in.Token != ""
-	q := `UPDATE nodes SET name=?, url=?, fingerprint=?, tags=?, notes=?`
-	args := []any{in.Name, in.URL, in.Fingerprint, strings.Join(in.Tags, ","), in.Notes}
+	if err := s.checkCredential(in.CredentialID); err != nil {
+		return nil, err
+	}
+	// Switching from a shared credential back to a per-node token needs a token.
+	if in.CredentialID == nil && cur.CredentialID != nil && in.Token == "" {
+		return nil, errors.New("enter a token for this server, or keep a shared credential")
+	}
+	credChanged := !sameID(cur.CredentialID, in.CredentialID)
+	reset := cur.URL != in.URL || cur.Fingerprint != in.Fingerprint || in.Token != "" || credChanged
+	q := `UPDATE nodes SET name=?, url=?, fingerprint=?, tags=?, notes=?, credential_id=?`
+	args := []any{in.Name, in.URL, in.Fingerprint, strings.Join(in.Tags, ","), in.Notes, in.CredentialID}
 	if in.Token != "" {
 		sealed, err := s.Box.Seal([]byte(in.Token), tokenAAD(id))
 		if err != nil {
@@ -196,6 +222,8 @@ func (s *Store) Update(id int64, in Input) (*Node, error) {
 		}
 		q += `, token_enc=?`
 		args = append(args, sealed)
+	} else if in.CredentialID != nil {
+		q += `, token_enc=x''` // drop any old per-node token
 	}
 	if reset {
 		q += `, status='unknown', last_error='', info_json='{}', stats_json='{}'`
@@ -222,10 +250,36 @@ func (s *Store) Delete(id int64) error {
 	return nil
 }
 
-// credentials returns what the poller needs to reach a node.
+func sameID(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (s *Store) checkCredential(id *int64) error {
+	if id == nil {
+		return nil
+	}
+	if _, err := s.GetCredential(*id); err != nil {
+		return errors.New("shared credential not found")
+	}
+	return nil
+}
+
+// credentials returns what the poller needs to reach a node, resolving a
+// shared credential when the node uses one.
 func (s *Store) credentials(id int64) (url, fp, token string, err error) {
 	var sealed []byte
-	if err = s.DB.QueryRow(`SELECT url, fingerprint, token_enc FROM nodes WHERE id=?`, id).Scan(&url, &fp, &sealed); err != nil {
+	var cred sql.NullInt64
+	// credential_id must come before token_enc: with the ncruces driver, a
+	// column scanned after a zero-length BLOB came back as 0 (seen in v0.21.3).
+	if err = s.DB.QueryRow(`SELECT url, fingerprint, credential_id, token_enc FROM nodes WHERE id=?`, id).
+		Scan(&url, &fp, &cred, &sealed); err != nil {
+		return
+	}
+	if cred.Valid {
+		token, err = s.credentialToken(cred.Int64)
 		return
 	}
 	plain, err := s.Box.Open(sealed, tokenAAD(id))
