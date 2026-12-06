@@ -1,0 +1,16 @@
+# Webux Vanguard configuration. Copy to /etc/vanguard/config.yaml.
+# Every key is optional; these are the defaults.
+
+listen_addr: ":9443"
+data_dir: /var/lib/vanguard      # vanguard.db, secret.key (0600), self-signed cert
+
+# Leave empty to auto-generate a self-signed certificate in data_dir.
+tls_cert_file: ""
+tls_key_file: ""
+
+# How often each Webux server is polled for /api/system/info and /api/system/stats.
+poll_interval: 60s
+
+session:
+  idle_timeout: 30m   # sign out after this long without activity
+  max_lifetime: 12h   # hard limit regardless of activity
