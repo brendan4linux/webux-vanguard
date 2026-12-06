@@ -1,0 +1,18 @@
+# Build outputs
+build/
+web/dist/
+cmd/vanguard/dist/*
+!cmd/vanguard/dist/.gitkeep
+web/node_modules/
+
+# Dev data
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
