@@ -25,7 +25,44 @@ What works today:
 Not yet: bulk actions (service restarts, package upgrades, health-check push), live
 WebSocket streaming, WebAuthn. See *Roadmap*.
 
-## Quick start
+## Install
+
+Packages are built for the same distros and architectures as Webux:
+
+| | amd64 | arm64 | armv7 |
+|---|---|---|---|
+| Debian / Ubuntu / Raspberry Pi OS (`.deb`) | `vanguard_<ver>_amd64.deb` | `vanguard_<ver>_arm64.deb` | `vanguard_<ver>_armhf.deb` |
+| RHEL / Rocky / Alma / Fedora (`.rpm`) | `vanguard-<ver>-1.x86_64.rpm` | `vanguard-<ver>-1.aarch64.rpm` | `vanguard-<ver>-1.armv7hl.rpm` |
+| Arch / Manjaro / CachyOS (`.pkg.tar.zst`) | `vanguard-<ver>-1-x86_64.pkg.tar.zst` | `vanguard-<ver>-1-aarch64.pkg.tar.zst` | `vanguard-<ver>-1-armv7h.pkg.tar.zst` |
+| Anything else (`.tar.gz`) | `vanguard-<ver>-linux-amd64.tar.gz` | `…-linux-arm64.tar.gz` | `…-linux-armv7.tar.gz` |
+
+```sh
+sudo apt install ./vanguard_0.2.0_amd64.deb            # or: dnf install / pacman -U
+sudo -u vanguard vanguard admin create -username alice  # first admin; prompts for a password
+# → https://<host>:9443
+```
+
+The package installs `/usr/local/bin/vanguard`, a hardened systemd unit (plus a SysV init script),
+and `/etc/vanguard/config.yaml` (kept on upgrade). It creates a `vanguard` system user: the service
+does not run as root, and `/var/lib/vanguard` (database, `secret.key`, TLS cert) is owner-only.
+Run admin commands as that user; `vanguard admin` refuses to run as root against its data dir.
+Removing the package keeps `/var/lib/vanguard`.
+
+With the `.tar.gz`: `sudo tar xzf vanguard-<ver>-linux-<arch>.tar.gz -C / && sudo sh /usr/local/share/vanguard/install.sh`.
+
+### Building packages
+
+```sh
+./build-packages.sh 0.2.0          # UI + binaries + every package → build/packages/
+./build-packages.sh 0.2.0 arm64    # one arch
+```
+
+Needs Go 1.25+, Node 20+, [fpm](https://fpm.readthedocs.io) (`gem install fpm`), `rpm` (for `.rpm`)
+and `zstd` + `bsdtar`/`libarchive-tools` (for `.pkg.tar.zst`); missing tools skip that format.
+Step by step: `make release` (binaries for amd64, arm64, armv7, 386 in `build/release/`), then
+`make package` or `make package-arm64`. The binary is pure Go, so every arch builds from any host.
+
+### Run from source
 
 ```sh
 make build                                   # needs Go 1.25+ and Node 20+
@@ -55,7 +92,7 @@ A shared token is only as safe as the least-trusted server holding it: anything 
 certificate you accept during bulk enrolment receives it. Prefer importing fingerprints from your
 config management, and rotate the credential if any server is compromised.
 
-### Admin CLI (run on the Vanguard host)
+### Admin CLI (run on the Vanguard host, as the user that owns the data dir: `sudo -u vanguard …` for packages)
 
 ```
 vanguard admin create    -username NAME [-role admin|operator]

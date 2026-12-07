@@ -182,6 +182,12 @@ func adminCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "-username is required")
 		return 2
 	}
+	if cfg, err := config.Load(*cfgPath); err == nil {
+		if err := checkDataDirOwner(cfg.DataDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
 	d, err := open(*cfgPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
