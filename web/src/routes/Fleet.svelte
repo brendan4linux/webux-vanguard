@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type FleetNode } from '$lib/api';
-  import { ago, pct, uptime, statusDot, statusBadge } from '$lib/format';
+  import { ago, pct, uptime, statusDot, statusBadge, scoreClass } from '$lib/format';
   import { isAdmin, noteFleet } from '$lib/session.svelte';
 
   let nodes = $state<FleetNode[]>([]);
@@ -26,6 +26,29 @@
     } catch (e: any) { error = e.message; }
     finally { polling[n.id] = false; }
   }
+
+  let connecting = $state<Record<number, boolean>>({});
+
+  // Sign in to the node's own Webux in a new tab. The tab is opened before the
+  // request so popup blockers allow it, then pointed at the one-time link.
+  async function connect(n: FleetNode) {
+    const tab = window.open('about:blank', '_blank');
+    connecting[n.id] = true; error = '';
+    try {
+      const r = await api.post<{ url: string }>(`/api/nodes/${n.id}/connect`);
+      if (tab) { tab.opener = null; tab.location.href = r.url; }
+      else window.location.href = r.url;
+    } catch (e: any) {
+      tab?.close();
+      error = `Connect to ${n.name}: ${e.message}`;
+    } finally { connecting[n.id] = false; }
+  }
+
+  const scoreRows = (n: FleetNode) => [
+    { key: 'HEALTH', title: 'System health checks', s: n.scores?.health },
+    { key: 'SECURITY', title: 'Security hardening score', s: n.scores?.security },
+    { key: 'PERF', title: 'Performance tuning score', s: n.scores?.performance },
+  ].filter(r => r.s);
 
   onMount(() => {
     load();
@@ -107,6 +130,12 @@
           <span class="dot {statusDot[n.status]}"></span>
           <span class="node-name mono">{n.name}</span>
           <span class="badge {statusBadge[n.status]}">{n.status}</span>
+          {#if isAdmin()}
+            <button class="btn connect" title="Sign in to this server's Webux as yourself, in a new tab"
+              onclick={() => connect(n)} disabled={connecting[n.id]}>
+              {connecting[n.id] ? 'Connecting…' : 'Connect ↗'}
+            </button>
+          {/if}
           <button class="btn btn-ghost poll" title="Poll now" onclick={() => poll(n)} disabled={polling[n.id]}>
             {polling[n.id] ? '…' : '↻'}
           </button>
@@ -122,6 +151,14 @@
             <div class="meter"><span>CPU</span><div class="bar"><div style="width:{cpu}%" class:hot={cpu > 85}></div></div><span class="mono">{cpu}%</span></div>
             <div class="meter"><span>MEM</span><div class="bar"><div style="width:{mem}%" class:hot={mem > 85}></div></div><span class="mono">{mem}%</span></div>
             <div class="meter"><span>DISK</span><div class="bar"><div style="width:{disk}%" class:hot={disk > 85}></div></div><span class="mono">{disk}%</span></div>
+            {#each scoreRows(n) as r, i (r.key)}
+              <div class="meter score" class:first={i === 0}
+                title="{r.title}: {r.s!.pct}%{r.s!.total ? ` (${r.s!.passed}/${r.s!.total} checks pass)` : ''}{r.s!.level ? ` · ${r.s!.level}` : ''}{r.s!.rank ? ` · ${r.s!.rank}` : ''}">
+                <span>{r.key}</span>
+                <div class="bar"><div style="width:{r.s!.pct}%" class={scoreClass(r.s!.pct)}></div></div>
+                <span class="mono">{r.s!.total ? `${r.s!.passed}/${r.s!.total}` : `${r.s!.pct}%`}</span>
+              </div>
+            {/each}
           </div>
         {/if}
         {#if n.last_error}<div class="node-error mono" title={n.last_error}>{n.last_error}</div>{/if}
@@ -156,11 +193,16 @@
 .poll { padding: 0.15rem 0.45rem; }
 .node-sub { font-size: 0.75rem; color: var(--text-tertiary); }
 .meters { display: flex; flex-direction: column; gap: 0.3rem; }
-.meter { display: grid; grid-template-columns: 2.6rem 1fr 2.6rem; align-items: center; gap: 0.5rem; font-size: 0.68rem; color: var(--text-tertiary); }
+.meter { display: grid; grid-template-columns: 3.9rem 1fr 2.6rem; align-items: center; gap: 0.5rem; font-size: 0.68rem; color: var(--text-tertiary); }
 .meter .mono { text-align: right; color: var(--text-secondary); }
 .bar { height: 5px; background: var(--bg-active); border-radius: 3px; overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width 0.3s; }
 .bar > div.hot { background: var(--red); }
+.meter.score.first { margin-top: 0.3rem; padding-top: 0.45rem; border-top: 1px solid var(--border-subtle); }
+.bar > div.good { background: var(--accent); }
+.bar > div.fair { background: var(--yellow); }
+.bar > div.poor { background: var(--red); }
+.connect { padding: 0.15rem 0.5rem; font-size: 0.7rem; }
 .node-error { font-size: 0.7rem; color: var(--yellow); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .node-foot { display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--text-tertiary); }
 </style>

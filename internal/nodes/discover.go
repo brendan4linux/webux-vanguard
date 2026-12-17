@@ -62,14 +62,7 @@ func ProbeWebux(ctx context.Context, c *http.Client, baseURL string) (*CertInfo,
 	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
 		return nil, false, errors.New("no TLS certificate presented")
 	}
-	leaf := resp.TLS.PeerCertificates[0]
-	info := &CertInfo{
-		Fingerprint: Fingerprint(leaf),
-		Subject:     leaf.Subject.String(),
-		Issuer:      leaf.Issuer.String(),
-		NotAfter:    leaf.NotAfter,
-		SelfSigned:  leaf.Subject.String() == leaf.Issuer.String(),
-	}
+	info := newCertInfo(resp.TLS.PeerCertificates[0])
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	isWebux := strings.Contains(strings.ToLower(string(body)), "<title>webux</title>")
 	return info, isWebux, nil
@@ -167,12 +160,18 @@ func Discover(ctx context.Context, addrs []netip.Addr, ports []int) []Candidate 
 				}
 				conn.Close()
 				c := Candidate{ImportRow: ImportRow{URL: "https://" + hostport, Tags: []string{}}}
-				c.Name = SuggestName(reverseName(ctx, j.addr))
 				pctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 				c.Cert, c.IsWebux, err = ProbeWebux(pctx, client, c.URL)
 				cancel()
 				if err != nil {
 					c.Error = shortErr(err)
+				}
+				// Name it after the server's own hostname: Webux puts it in its
+				// self-signed certificate. Fall back to reverse DNS, then the IP.
+				if c.Cert != nil && c.Cert.Hostname != "" {
+					c.Name = SuggestName(c.Cert.Hostname)
+				} else {
+					c.Name = SuggestName(reverseName(ctx, j.addr))
 				}
 				mu.Lock()
 				out = append(out, c)
@@ -255,6 +254,11 @@ func ProbeRows(ctx context.Context, rows []ImportRow) []Candidate {
 				return
 			}
 			c.Cert, c.IsWebux = cert, isWebux
+			// A row without a name column was named after its IP address;
+			// prefer the hostname the server's certificate gives.
+			if cert.Hostname != "" && c.Name == ipName(c.URL) {
+				c.Name = SuggestName(cert.Hostname)
+			}
 			if c.Fingerprint != "" && c.Fingerprint != cert.Fingerprint {
 				c.Error = "certificate fingerprint does not match the one in the file"
 			}
@@ -262,6 +266,19 @@ func ProbeRows(ctx context.Context, rows []ImportRow) []Candidate {
 	}
 	wg.Wait()
 	return out
+}
+
+// ipName is the name SuggestName gives a URL whose host is an IP address, or "".
+func ipName(u string) string {
+	host := strings.TrimPrefix(u, "https://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if net.ParseIP(host) == nil {
+		return ""
+	}
+	return SuggestName(host)
 }
 
 // shortErr drops the "Get \"https://…\": dial tcp …:" prefix and keeps the cause.

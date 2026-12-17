@@ -3,6 +3,7 @@
 package nodes
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -31,6 +32,35 @@ type CertInfo struct {
 	Issuer      string    `json:"issuer"`
 	NotAfter    time.Time `json:"not_after"`
 	SelfSigned  bool      `json:"self_signed"`
+	// Hostname is the host name the certificate names (Webux's self-signed
+	// certificate uses the server's own hostname), or "" if it names none.
+	Hostname string `json:"hostname,omitempty"`
+}
+
+// newCertInfo summarises a leaf certificate.
+func newCertInfo(leaf *x509.Certificate) *CertInfo {
+	return &CertInfo{
+		Fingerprint: Fingerprint(leaf),
+		Subject:     leaf.Subject.String(),
+		Issuer:      leaf.Issuer.String(),
+		NotAfter:    leaf.NotAfter,
+		SelfSigned:  leaf.Subject.String() == leaf.Issuer.String(),
+		Hostname:    certHostname(leaf),
+	}
+}
+
+// certHostname picks the server's host name from a certificate: the common
+// name, else the first DNS name, skipping localhost and IP addresses.
+func certHostname(c *x509.Certificate) string {
+	for _, h := range append([]string{c.Subject.CommonName}, c.DNSNames...) {
+		h = strings.TrimSuffix(strings.TrimSpace(h), ".")
+		l := strings.ToLower(h)
+		if h == "" || l == "localhost" || strings.HasPrefix(l, "localhost.") || strings.Contains(h, "*") || net.ParseIP(h) != nil {
+			continue
+		}
+		return h
+	}
+	return ""
 }
 
 // Fingerprint returns the lowercase hex SHA-256 of a certificate's DER bytes.
@@ -90,14 +120,7 @@ func ProbeCertificate(ctx context.Context, baseURL string) (*CertInfo, error) {
 	if len(certs) == 0 {
 		return nil, errors.New("node presented no certificate")
 	}
-	leaf := certs[0]
-	return &CertInfo{
-		Fingerprint: Fingerprint(leaf),
-		Subject:     leaf.Subject.String(),
-		Issuer:      leaf.Issuer.String(),
-		NotAfter:    leaf.NotAfter,
-		SelfSigned:  leaf.Subject.String() == leaf.Issuer.String(),
-	}, nil
+	return newCertInfo(certs[0]), nil
 }
 
 // Client talks to one Webux node over a TLS connection pinned to the
@@ -205,4 +228,49 @@ func (c *Client) GetJSON(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("GET %s: HTTP %d %s", path, resp.StatusCode, msg)
 	}
 	return json.Unmarshal(body, out)
+}
+
+// ErrHandoffUnsupported means the node's Webux predates sign-in handoff.
+var ErrHandoffUnsupported = errors.New("this server's Webux does not support Connect yet: update Webux on it")
+
+// Handoff asks the node for a one-time browser sign-in link for username and
+// returns its absolute URL. Always sent with the token (never the cached
+// session cookie): Webux only issues links to bypass-token callers.
+func (c *Client) Handoff(ctx context.Context, username string) (string, error) {
+	body, _ := json.Marshal(map[string]string{"username": username})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/auth/handoff", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "webux-vanguard")
+	req.Header.Set("X-Webux-Actor", "vanguard")
+	req.Header.Set("X-Webux-Token", c.token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var out struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &out)
+	switch {
+	case resp.StatusCode == http.StatusOK && strings.HasPrefix(out.Path, "/auth/handoff?code="):
+		return c.base + out.Path, nil
+	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusMethodNotAllowed:
+		// Older Webux: unknown /api path (404/405) or the SPA's HTML fallback.
+		return "", ErrHandoffUnsupported
+	case resp.StatusCode == http.StatusUnauthorized:
+		return "", errors.New("node rejected the API token (401)")
+	case resp.StatusCode == http.StatusForbidden && out.Error == "":
+		return "", errors.New("node refused: Connect needs the server's SSO bypass token as its credential")
+	case out.Error != "":
+		return "", fmt.Errorf("node refused: %s", out.Error)
+	default:
+		return "", fmt.Errorf("node returned HTTP %d", resp.StatusCode)
+	}
 }

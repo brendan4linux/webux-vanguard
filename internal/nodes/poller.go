@@ -21,6 +21,10 @@ type Poller struct {
 	mu      sync.Mutex
 	clients map[int64]cachedClient
 	locks   map[int64]*sync.Mutex // one poll per node at a time
+	// scoresAt is when each node's scores were last fetched (in memory, so a
+	// restart refreshes them on the first poll).
+	scoresAt   map[int64]time.Time
+	scoresBusy map[int64]bool
 }
 
 type cachedClient struct {
@@ -60,7 +64,7 @@ func (p *Poller) PollAll(ctx context.Context) {
 		go func(id int64) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			p.PollOne(ctx, id)
+			p.PollOne(ctx, id, false)
 		}(n.ID)
 	}
 	wg.Wait()
@@ -78,6 +82,7 @@ func (p *Poller) forgetDeleted(list []Node) {
 		if !live[id] {
 			delete(p.clients, id)
 			delete(p.locks, id)
+			delete(p.scoresAt, id)
 		}
 	}
 }
@@ -115,8 +120,9 @@ func (p *Poller) nodeLock(id int64) *sync.Mutex {
 	return l
 }
 
-// PollOne refreshes a single node's status now.
-func (p *Poller) PollOne(ctx context.Context, id int64) {
+// PollOne refreshes a single node's status now, and its scores when they
+// are due or force is set (an operator pressed "poll now").
+func (p *Poller) PollOne(ctx context.Context, id int64, force bool) {
 	l := p.nodeLock(id)
 	l.Lock()
 	defer l.Unlock()
@@ -148,4 +154,51 @@ func (p *Poller) PollOne(ctx context.Context, id int64) {
 		return
 	}
 	p.Store.recordPoll(id, "online", "", info, stats)
+
+	if p.claimScores(id, force) {
+		// In the background: health checks can take a while on the node, and
+		// neither the poll cycle nor a "poll now" click should wait for them.
+		go func() {
+			defer p.releaseScores(id)
+			sctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			if sc := fetchScores(sctx, c); sc != nil {
+				p.Store.recordScores(id, sc.json())
+			}
+		}()
+	}
+}
+
+// claimScores reports whether this poll should refresh id's scores (due, or
+// forced) and none is already running, and marks one as running.
+func (p *Poller) claimScores(id int64, force bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.scoresAt == nil {
+		p.scoresAt = map[int64]time.Time{}
+		p.scoresBusy = map[int64]bool{}
+	}
+	if p.scoresBusy[id] || (!force && time.Since(p.scoresAt[id]) < ScoresInterval) {
+		return false
+	}
+	p.scoresBusy[id] = true
+	p.scoresAt[id] = time.Now()
+	return true
+}
+
+func (p *Poller) releaseScores(id int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.scoresBusy, id)
+}
+
+// Handoff gets a one-time Webux sign-in link on node id for username.
+func (p *Poller) Handoff(ctx context.Context, id int64, username string) (string, error) {
+	c, err := p.client(id)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return c.Handoff(ctx, username)
 }

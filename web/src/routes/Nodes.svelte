@@ -53,6 +53,10 @@
       probe = r.cert;
       if (form.fingerprint !== r.cert.fingerprint) verified = false;
       form.fingerprint = r.cert.fingerprint;
+      // Default the name to the server's hostname (from its certificate).
+      if (!form.name.trim() && r.cert.hostname) {
+        form.name = r.cert.hostname.split('.')[0].replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 63);
+      }
     } catch (e: any) { formError = e.message; }
     finally { busy = false; }
   }
@@ -102,7 +106,7 @@
   {#if loading}
     <div class="skeleton" style="height:120px;margin:1rem"></div>
   {:else if nodes.length === 0}
-    <div class="empty">No servers yet.{#if isAdmin()} Use “Add server” to enrol a Webux node.{/if}</div>
+    <div class="empty">No servers yet.{#if isAdmin()} Use “Add server” to enroll a Webux node.{/if}</div>
   {:else}
     <table class="data-table">
       <thead><tr><th>Name</th><th>Status</th><th>URL</th><th>Host</th><th>Tags</th><th>Credential</th><th>Last seen</th><th>Added</th><th></th></tr></thead>
@@ -201,7 +205,7 @@
           {/if}
         {/if}
         <button class="btn" onclick={() => (open = false)}>Cancel</button>
-        <button class="btn btn-primary" onclick={save} disabled={busy}>{editing ? 'Save' : 'Enrol server'}</button>
+        <button class="btn btn-primary" onclick={save} disabled={busy}>{editing ? 'Save' : 'Enroll server'}</button>
       </div>
     </div>
   </div>

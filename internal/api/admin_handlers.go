@@ -58,9 +58,33 @@ func (s *Server) pollNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "node not found")
 		return
 	}
-	s.Poller.PollOne(r.Context(), id)
+	s.Poller.PollOne(r.Context(), id, true)
 	n, _ := s.Nodes.Get(id)
 	writeJSON(w, 200, n)
+}
+
+// POST /api/nodes/{id}/connect — get a one-time link that signs the operator
+// into the node's own Webux, as their Vanguard username. Admin only: a Webux
+// session has full control of that server.
+func (s *Server) connectNode(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.Nodes.Get(id)
+	if err != nil {
+		writeError(w, 404, "node not found")
+		return
+	}
+	op := operatorFrom(r)
+	link, err := s.Poller.Handoff(r.Context(), id, op.Username)
+	if err != nil {
+		s.Audit.Record(op.Username, "node.connect", n.Name, err.Error(), clientIP(r), false)
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	s.Audit.Record(op.Username, "node.connect", n.Name, "signed in to Webux as "+op.Username, clientIP(r), true)
+	writeJSON(w, 200, map[string]string{"url": link, "username": op.Username})
 }
 
 // POST /api/nodes/probe — show the node's cert so the admin can verify it
@@ -99,7 +123,7 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Audit.Record(op.Username, "node.create", n.Name, n.URL+" fp="+n.Fingerprint, clientIP(r), true)
-	go s.Poller.PollOne(context.Background(), n.ID)
+	go s.Poller.PollOne(context.Background(), n.ID, true)
 	writeJSON(w, 201, n)
 }
 
@@ -128,7 +152,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		detail += " (token replaced)"
 	}
 	s.Audit.Record(op.Username, "node.update", n.Name, detail, clientIP(r), true)
-	go s.Poller.PollOne(context.Background(), n.ID)
+	go s.Poller.PollOne(context.Background(), n.ID, true)
 	writeJSON(w, 200, n)
 }
 

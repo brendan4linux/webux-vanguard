@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(requireAdmin)
 				r.Post("/nodes/probe", s.probeNode)
+				r.Post("/nodes/{id}/connect", s.connectNode)
 				r.Post("/nodes/discover", s.discover)
 				r.Post("/nodes/import/parse", s.parseImport)
 				r.Post("/nodes/bulk", s.bulkCreateNodes)

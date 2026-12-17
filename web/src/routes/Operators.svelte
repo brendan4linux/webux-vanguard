@@ -84,7 +84,7 @@
                 <option value="admin">admin</option>
               </select>
             </td>
-            <td>{#if o.totp_enabled}<span class="badge badge-green">enabled</span>{:else}<span class="badge badge-yellow">pending enrolment</span>{/if}</td>
+            <td>{#if o.totp_enabled}<span class="badge badge-green">enabled</span>{:else}<span class="badge badge-yellow">pending enrollment</span>{/if}</td>
             <td>{#if o.disabled}<span class="badge badge-red">disabled</span>{:else}<span class="badge badge-green">active</span>{/if}</td>
             <td>{ago(o.last_login_at)}</td>
             <td style="text-align:right;white-space:nowrap">

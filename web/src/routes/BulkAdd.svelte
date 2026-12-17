@@ -111,7 +111,7 @@
 <div class="page-header">
   <div>
     <h1>Bulk add servers</h1>
-    <div class="subtitle">find Webux servers on the network or import a list, then enrol them with one shared credential</div>
+    <div class="subtitle">find Webux servers on the network or import a list, then enroll them with one shared credential</div>
   </div>
 </div>
 
@@ -137,7 +137,7 @@
       </button>
     </div>
     <p class="hint">IPv4 ranges up to a /22 (1,022 hosts). The scan only opens a TLS connection and loads the login page;
-      no token is sent until you enrol a server.</p>
+      no token is sent until you enroll a server.</p>
     {#if scanInfo}<p class="hint" style="color:var(--text-secondary)">{scanInfo}</p>{/if}
   {:else}
     <div class="row">
@@ -225,7 +225,7 @@
     </label>
     <div style="display:flex;justify-content:flex-end;margin-top:0.75rem">
       <button class="btn btn-primary" onclick={enrol} disabled={enrolling || chosen.length === 0}>
-        {enrolling ? 'Enrolling…' : `Enrol ${chosen.length} server${chosen.length === 1 ? '' : 's'}`}
+        {enrolling ? 'Enrolling…' : `Enroll ${chosen.length} server${chosen.length === 1 ? '' : 's'}`}
       </button>
     </div>
   </div>
