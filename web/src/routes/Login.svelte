@@ -8,6 +8,7 @@
   type Step = 'password' | 'verify' | 'enrol' | 'codes';
   let step = $state<Step>('password');
   let setupRequired = $state(false);
+  let pam = $state(false);
 
   let username = $state('');
   let password = $state('');
@@ -31,8 +32,9 @@
 
   onMount(async () => {
     try {
-      const st = await api.get<{ stage: string; needs_enrolment?: boolean; setup_required?: boolean; username?: string }>('/api/auth/state');
+      const st = await api.get<{ stage: string; needs_enrolment?: boolean; setup_required?: boolean; pam?: boolean; username?: string }>('/api/auth/state');
       setupRequired = !!st.setup_required;
+      pam = !!st.pam;
       if (st.stage === 'password') {
         username = st.username ?? '';
         await goto(st.needs_enrolment ? 'enrol' : 'verify');
@@ -112,6 +114,9 @@
           No operators yet. On the Vanguard host run<br />
           <code>vanguard admin create -username &lt;name&gt;</code>
         </div>
+      {/if}
+      {#if pam}
+        <p class="pam-hint">Sign in with your account on this server.</p>
       {/if}
       <div class="field">
         <label for="lf-user">Username</label>
@@ -196,6 +201,7 @@
   margin-bottom: 1rem; text-align: center;
 }
 .setup-hint code { font-size: 0.72rem; }
+.pam-hint { width: 100%; font-size: 0.75rem; color: var(--text-tertiary); margin: -0.75rem 0 1rem; text-align: center; }
 .step-title { font-weight: 600; font-size: 0.95rem; margin-bottom: 0.35rem; align-self: flex-start; }
 .step-text { font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 1rem; align-self: flex-start; }
 .field { width: 100%; display: flex; flex-direction: column; gap: 0.3rem; margin-bottom: 0.875rem; }

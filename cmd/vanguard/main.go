@@ -38,9 +38,12 @@ var (
 
 const usage = `Usage:
   vanguard [-config PATH]                         run the server
-  vanguard admin create   -username NAME [-role admin|operator]
+  vanguard admin create   -username NAME [-role admin|operator]   local (non-PAM) account
   vanguard admin password -username NAME          set a new password
-  vanguard admin reset-2fa -username NAME         force 2FA re-enrolment
+  vanguard admin reset-2fa -username NAME         force 2FA re-enrolment (local or PAM)
+
+Linux users in the pam.group (default "webux") sign in with their own
+password through PAM; they need no "admin create".
   vanguard -version
 `
 
@@ -93,10 +96,19 @@ func open(cfgPath string) (*deps, error) {
 	if err := db.Migrate(database); err != nil {
 		return nil, err
 	}
-	return &deps{cfg: cfg, db: database, box: box, auth: &auth.Service{
+	svc := &auth.Service{
 		DB: database, Box: box,
 		IdleTimeout: cfg.Session.IdleTimeout, MaxLifetime: cfg.Session.MaxLifetime,
-	}}, nil
+	}
+	if cfg.PAM.Enabled {
+		svc.PAM = &auth.PAMPolicy{
+			System:      auth.HostSystem{Service: cfg.PAM.Service},
+			Group:       cfg.PAM.Group,
+			AdminGroup:  cfg.PAM.AdminGroup,
+			DefaultRole: cfg.PAM.DefaultRole,
+		}
+	}
+	return &deps{cfg: cfg, db: database, box: box, auth: svc}, nil
 }
 
 func serve(cfgPath string) error {
@@ -106,9 +118,13 @@ func serve(cfgPath string) error {
 	}
 	defer d.db.Close()
 
-	if n, _ := d.auth.CountOperators(); n == 0 {
+	if d.cfg.PAM.Enabled {
+		slog.Info("PAM sign-in enabled", "backend", auth.Backend(), "service", d.cfg.PAM.Service,
+			"group", d.cfg.PAM.Group, "admin_group", d.cfg.PAM.AdminGroup, "default_role", d.cfg.PAM.DefaultRole)
+	} else if n, _ := d.auth.CountOperators(); n == 0 {
 		slog.Warn("no operator accounts yet: create the first admin with `vanguard admin create -username <name>`")
 	}
+	auditLog := &audit.Log{DB: d.db}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -130,12 +146,29 @@ func serve(cfgPath string) error {
 		}
 	}()
 
+	// Someone removed from the group (or whose Linux account is deleted)
+	// loses their open Vanguard sessions within a minute, not at expiry.
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				for _, u := range d.auth.RevokeLostAccess() {
+					auditLog.Record("system", "session.revoke", u, "no longer allowed by PAM group "+d.cfg.PAM.Group, "local", true)
+				}
+			}
+		}
+	}()
+
 	dist, err := fs.Sub(webFS, "dist")
 	if err != nil {
 		return err
 	}
 	srv := &api.Server{
-		Auth: d.auth, Audit: &audit.Log{DB: d.db}, Nodes: store, Poller: poller,
+		Auth: d.auth, Audit: auditLog, Nodes: store, Poller: poller,
 		WebFS: dist, Version: version,
 	}
 

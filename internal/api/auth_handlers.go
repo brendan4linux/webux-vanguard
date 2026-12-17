@@ -17,7 +17,8 @@ func (s *Server) authState(w http.ResponseWriter, r *http.Request) {
 	sess, op, err := s.Auth.Lookup(tokenFrom(r))
 	if err != nil {
 		n, _ := s.Auth.CountOperators()
-		writeJSON(w, 200, map[string]any{"stage": "none", "setup_required": n == 0})
+		pam := s.Auth.PAM != nil
+		writeJSON(w, 200, map[string]any{"stage": "none", "setup_required": n == 0 && !pam, "pam": pam})
 		return
 	}
 	resp := map[string]any{"stage": sess.Stage, "username": op.Username}
@@ -47,7 +48,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	op, err := s.Auth.Authenticate(req.Username, req.Password)
 	if err != nil {
 		reason := err.Error()
-		if !errors.Is(err, auth.ErrInvalidCredentials) && !errors.Is(err, auth.ErrLocked) && !errors.Is(err, auth.ErrDisabled) {
+		if !errors.Is(err, auth.ErrInvalidCredentials) && !errors.Is(err, auth.ErrLocked) &&
+			!errors.Is(err, auth.ErrDisabled) && !errors.Is(err, auth.ErrNotInGroup) {
 			reason = "internal error"
 		}
 		s.Audit.Record(req.Username, "login.password", "", reason, ip, false)
@@ -67,7 +69,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, tok)
-	s.Audit.Record(op.Username, "login.password", "", "password accepted; awaiting 2FA", ip, true)
+	detail := "password accepted; awaiting 2FA"
+	if op.Source == auth.SourcePAM {
+		detail = "PAM accepted, group " + s.Auth.PAM.Group + " ok, role " + op.Role + "; awaiting 2FA"
+	}
+	s.Audit.Record(op.Username, "login.password", "", detail, ip, true)
 	writeJSON(w, 200, map[string]any{"stage": auth.StagePassword, "needs_enrolment": !op.TOTPEnabled})
 }
 
@@ -218,6 +224,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.Audit.Record(op.Username, "password.change", "", err.Error(), clientIP(r), false)
 		if errors.Is(err, auth.ErrInvalidCredentials) {
 			writeError(w, 400, "current password is incorrect")
+			return
+		}
+		if errors.Is(err, auth.ErrHostManaged) {
+			writeError(w, 409, err.Error())
 			return
 		}
 		writeError(w, 400, err.Error())

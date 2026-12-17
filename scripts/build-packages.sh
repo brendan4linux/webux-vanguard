@@ -9,7 +9,8 @@
 #   ./scripts/build-packages.sh 0.2.0 amd64         # single arch
 #   ./scripts/build-packages.sh 0.2.0 "amd64 386"   # any list
 #
-# Binaries come from ./build/release/vanguard-linux-<arch> (make release).
+# Binaries come from ./build/release/vanguard-pam-linux-<arch> (make
+# release-pam, preferred) or ./build/release/vanguard-linux-<arch> (make release).
 # Or run ../build-packages.sh to build binaries and packages in one go.
 #
 set -e
@@ -75,6 +76,7 @@ COMMON_FILES() {
     echo "$SCRIPTS/vanguard.service=/usr/lib/systemd/system/vanguard.service"
     echo "$SCRIPTS/vanguard.initd=/etc/init.d/vanguard"
     echo "$CONFIG=/etc/vanguard/config.yaml"
+    echo "$SCRIPTS/vanguard.pam=/etc/pam.d/vanguard"
 }
 # --after-upgrade makes fpm's remove scripts upgrade-aware, so an upgrade
 # restarts the service instead of stopping and disabling it.
@@ -83,12 +85,22 @@ HOOKS="--after-install $SCRIPTS/pkg-postinstall.sh
 --before-remove $SCRIPTS/pkg-preremove.sh
 --after-remove $SCRIPTS/pkg-postremove.sh"
 CONF="/etc/vanguard/config.yaml"
+PAMCONF="/etc/pam.d/vanguard"
 
 # ── Package one arch ──────────────────────────────────────────────────────
 package_arch() {
     ARCH="$1"
-    BINARY="$RELEASE/vanguard-linux-$ARCH"
-    [ -f "$BINARY" ] || { warn "Skipping $ARCH — no $BINARY (run: make release)"; return 0; }
+    # Prefer the PAM build (CGO + libpam, like Webux's webux-pam-*); the
+    # static build checks /etc/shadow directly (local accounts only).
+    BINARY="$RELEASE/vanguard-pam-linux-$ARCH"
+    DEB_DEPS=""; RPM_DEPS=""; PAC_DEPS=""
+    if [ -f "$BINARY" ]; then
+        DEB_DEPS="--depends libpam0g"; RPM_DEPS="--depends pam"; PAC_DEPS="--depends pam"
+    else
+        BINARY="$RELEASE/vanguard-linux-$ARCH"
+        [ -f "$BINARY" ] || { warn "Skipping $ARCH — no $BINARY (run: make release)"; return 0; }
+        warn "$ARCH: no PAM build, packaging the static binary (shadow-only sign-in; run: make release-pam-$ARCH)"
+    fi
 
     case "$ARCH" in
         amd64) DEB_ARCH=amd64;  RPM_ARCH=x86_64;  PACMAN_ARCH=x86_64 ;;
@@ -119,8 +131,8 @@ package_arch() {
         --architecture "$DEB_ARCH" \
         --description "$DESC_LONG" --url "$URL" --license "$LICENSE" \
         --maintainer "$MAINTAINER" --category admin \
-        --deb-no-default-config-files \
-        $HOOKS --config-files "$CONF" \
+        --deb-no-default-config-files $DEB_DEPS \
+        $HOOKS --config-files "$CONF" --config-files "$PAMCONF" \
         --package "$DEB" --force --log error "$@" \
         || { warn ".deb failed for $ARCH"; return 0; }
     built "$DEB"
@@ -135,8 +147,8 @@ package_arch() {
             --architecture "$RPM_ARCH" \
             --description "$DESC" --url "$URL" --license "$LICENSE" \
             --maintainer "$MAINTAINER" --category "Applications/System" \
-            --rpm-os linux \
-            $HOOKS --config-files "$CONF" \
+            --rpm-os linux $RPM_DEPS \
+            $HOOKS --config-files "$CONF" --config-files "$PAMCONF" \
             --package "$RPM" --force --log error "$@" \
             || { warn ".rpm failed for $ARCH"; return 0; }
         built "$RPM"
@@ -151,8 +163,8 @@ package_arch() {
             --name "$NAME" --version "$PAC_VERSION" --iteration 1 \
             --architecture "$PACMAN_ARCH" \
             --description "$DESC" --url "$URL" --license "$LICENSE" \
-            --maintainer "$MAINTAINER" \
-            $HOOKS --config-files "${CONF#/}" \
+            --maintainer "$MAINTAINER" $PAC_DEPS \
+            $HOOKS --config-files "${CONF#/}" --config-files "${PAMCONF#/}" \
             --package "$PACPKG" --force --log error "$@" \
             || { warn ".pkg.tar.zst failed for $ARCH"; return 0; }
         built "$PACPKG"
@@ -180,4 +192,4 @@ printf "  Debian/Ubuntu:  sudo apt install $OUT/${NAME}_${DEB_VERSION}_amd64.deb
 printf "  RHEL/Fedora:    sudo dnf install $OUT/${NAME}-${RPM_VERSION}-1.x86_64.rpm\n"
 printf "  Arch (pacman):  sudo pacman -U $OUT/${NAME}-${PAC_VERSION}-1-x86_64.pkg.tar.zst\n"
 printf "  Universal:      sudo tar xzf $OUT/${NAME}-${VERSION}-linux-amd64.tar.gz -C / && sudo sh /usr/local/share/vanguard/install.sh\n"
-printf "  Then:           sudo -u vanguard vanguard admin create -username <name>\n\n"
+printf "  Then:           sudo usermod -aG webux <user>   # sign in with that Linux account + 2FA\n\n"

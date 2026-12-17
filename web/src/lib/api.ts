@@ -55,6 +55,7 @@ export interface Operator {
   id: number;
   username: string;
   role: 'admin' | 'operator';
+  source: 'local' | 'pam';
   totp_enabled: boolean;
   disabled: boolean;
   created_at: number;

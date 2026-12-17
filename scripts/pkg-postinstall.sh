@@ -36,6 +36,28 @@ chown root:vanguard "$CONFIG_DIR"
 chmod 750 "$CONFIG_DIR"
 [ -f "$CONFIG" ] && { chown root:vanguard "$CONFIG"; chmod 640 "$CONFIG"; }
 
+# ── PAM sign-in: /etc/pam.d/vanguard + the access group ──────────────────
+# Operators sign in with their Linux account on this host, like Webux, if
+# they are in the group named by "pam.group" in config.yaml (default webux).
+PAM_GROUP=webux
+if [ -f "$CONFIG" ]; then
+    G=$(sed -n '/^pam:/,/^[^[:space:]#]/{s/^[[:space:]]\{1,\}group:[[:space:]]*//p}' "$CONFIG" 2>/dev/null \
+        | head -1 | sed 's/#.*//' | tr -d "\"' ")
+    [ -n "$G" ] && PAM_GROUP="$G"
+fi
+if ! getent group "$PAM_GROUP" >/dev/null 2>&1; then
+    if command -v groupadd >/dev/null 2>&1; then
+        groupadd --system "$PAM_GROUP" 2>/dev/null || true
+    elif command -v addgroup >/dev/null 2>&1; then
+        addgroup -S "$PAM_GROUP" 2>/dev/null || true
+    fi
+fi
+# Without systemd there is no CAP_DAC_READ_SEARCH: where /etc/shadow is
+# group-readable by "shadow" (Debian, Alpine), let the service read it.
+if [ ! -d /run/systemd/system ] && getent group shadow >/dev/null 2>&1; then
+    usermod -a -G shadow vanguard 2>/dev/null || addgroup vanguard shadow 2>/dev/null || true
+fi
+
 # ── Read listen port from config (default 9443) ───────────────────────────
 PORT=9443
 if [ -f "$CONFIG" ]; then
@@ -67,6 +89,8 @@ fi
 echo ""
 echo "  Vanguard installed: https://${IP}:${PORT}"
 echo "  Config: $CONFIG    Data: $DATA_DIR"
-echo "  First admin (once):  sudo -u vanguard vanguard admin create -username <name>"
+echo "  Sign in with a Linux account on this host that is in the '$PAM_GROUP' group:"
+echo "      sudo usermod -aG $PAM_GROUP <user>     (then set up 2FA at first sign-in)"
+echo "  Or a local break-glass account:  sudo -u vanguard vanguard admin create -username <name>"
 echo "  Note: self-signed cert; accept the browser warning on first visit"
 echo ""
