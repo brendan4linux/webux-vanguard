@@ -89,7 +89,12 @@ export interface FleetNode {
   last_error: string;
   info: NodeInfo;
   stats: NodeStats;
+  scores: NodeScores;
+  scores_at: number;
 }
+
+export interface NodeScore { pct: number; level?: string; rank?: string; passed?: number; total?: number }
+export interface NodeScores { health?: NodeScore; security?: NodeScore; performance?: NodeScore }
 
 export interface AuditEntry {
   id: number; ts: number; operator: string; action: string;

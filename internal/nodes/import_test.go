@@ -5,6 +5,8 @@ package nodes
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"strings"
 	"testing"
 )
@@ -117,5 +119,34 @@ func TestUniqueNames(t *testing.T) {
 	got := []string{cs[0].Name, cs[1].Name, cs[2].Name}
 	if strings.Join(got, ",") != "web,localhost-8989,localhost-8990" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestCertHostname(t *testing.T) {
+	cases := []struct {
+		cn   string
+		dns  []string
+		want string
+	}{
+		{"web-01", []string{"web-01", "localhost"}, "web-01"},
+		{"", []string{"localhost", "db01.example.lan"}, "db01.example.lan"},
+		{"localhost", []string{"localhost"}, ""},
+		{"10.0.0.5", nil, ""},
+		{"*.example.com", []string{"api.example.com"}, "api.example.com"},
+	}
+	for _, c := range cases {
+		cert := &x509.Certificate{Subject: pkix.Name{CommonName: c.cn}, DNSNames: c.dns}
+		if got := certHostname(cert); got != c.want {
+			t.Errorf("certHostname(%q,%v) = %q, want %q", c.cn, c.dns, got, c.want)
+		}
+	}
+	if got := SuggestName("db01.example.lan"); got != "db01" {
+		t.Errorf("SuggestName = %q", got)
+	}
+	if got := ipName("https://10.0.0.5:8989"); got != "10-0-0-5" {
+		t.Errorf("ipName = %q", got)
+	}
+	if got := ipName("https://web-01:8989"); got != "" {
+		t.Errorf("ipName(host) = %q", got)
 	}
 }

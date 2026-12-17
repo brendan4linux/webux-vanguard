@@ -32,3 +32,8 @@ export const statusDot: Record<string, string> = {
 export const statusBadge: Record<string, string> = {
   online: 'badge-green', offline: 'badge-red', error: 'badge-yellow', unknown: 'badge-gray',
 };
+
+/** Bar class for a 0–100 score where higher is better. */
+export function scoreClass(p: number): string {
+  return p >= 75 ? 'good' : p >= 50 ? 'fair' : 'poor';
+}

@@ -69,7 +69,7 @@
   {#if loading}
     <div class="skeleton" style="height:90px;margin:1rem"></div>
   {:else if creds.length === 0}
-    <div class="empty">No shared credentials yet. Add your fleet's Webux token (e.g. the SSO bypass token) to enrol servers in bulk.</div>
+    <div class="empty">No shared credentials yet. Add your fleet's Webux token (e.g. the SSO bypass token) to enroll servers in bulk.</div>
   {:else}
     <table class="data-table">
       <thead><tr><th>Name</th><th>Servers</th><th>Created</th><th>Last rotated</th><th>Notes</th><th></th></tr></thead>

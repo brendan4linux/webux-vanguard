@@ -6,22 +6,27 @@ Vanguard is a single Go binary with an embedded Svelte 5 UI, built on the same
 stack and design system as Webux (chi, SQLite, IBM Plex, midnight-blue/emerald
 tokens copied from `webux/web/src/app.css`), so it looks and feels native.
 
-## Status: v0.1 scaffold
+## Status: v0.2
 
 What works today:
 
 - **Sign in with the server's own Linux accounts (PAM)**, like Webux: anyone who can log in to
   the Vanguard host *and* is in the `webux` group (configurable) can sign in. Local break-glass
   accounts still work. Roles: `admin` and `operator`.
-- **Mandatory TOTP 2FA**: every operator enrols an authenticator app at first sign-in
+- **Mandatory TOTP 2FA**: every operator enrolls an authenticator app at first sign-in
   (QR code or setup key), and gets 10 single-use recovery codes.
-- **Server inventory**: enrol Webux nodes by URL, pinned TLS certificate fingerprint and
+- **Server inventory**: enroll Webux nodes by URL, pinned TLS certificate fingerprint and
   API token. Vanguard polls each node's `/api/system/info` and `/api/system/stats` and shows
-  a fleet overview (status, CPU/memory/disk, tags, filter).
+  a fleet overview (status, CPU/memory/disk, tags, filter). Every 5 minutes (and on "poll now")
+  it also reads each node's system health checks, security hardening score and performance
+  tuning score (`/api/health`, `/api/hardening`, `/api/performance`) and shows them per server.
+- **Connect**: admins can open any server's own Webux, already signed in, from the fleet
+  overview. See *Connect (sign-in handoff)* below.
 - **Shared credentials**: store one Webux token (e.g. a fleet-wide SSO bypass token) once,
   use it for many servers, and rotate it in one place.
 - **Bulk add**: scan IPv4 ranges (up to a /22) for Webux servers, or import a CSV/XLSX list,
-  review each certificate, and enrol them all with a shared credential.
+  review each certificate, and enroll them all with a shared credential. Discovered servers
+  are named after their own hostname (from the Webux certificate), falling back to reverse DNS.
 - **Audit log** of every sign-in attempt and operator action.
 
 Not yet: bulk actions (service restarts, package upgrades, health-check push), live
@@ -74,7 +79,7 @@ Like Webux, Vanguard checks passwords against the host itself, then adds what We
    for SSSD/LDAP/AD users.
 2. **Group**: the user must be in `pam.group` (default `webux`), primary or supplementary, looked up
    through NSS (`id -Gn`), so directory groups count too.
-3. **2FA**: then the usual TOTP enrolment (first time) or code. PAM alone never grants access.
+3. **2FA**: then the usual TOTP enrollment (first time) or code. PAM alone never grants access.
 
 The first successful sign-in creates the operator (shown as **server** on the Operators page).
 Removing someone from the group ends their open sessions within a minute and blocks new sign-ins;
@@ -128,10 +133,10 @@ Sign in, scan the QR code, save your recovery codes, then go to **Servers → Ad
    does a TLS handshake and loads the login page; no token is sent.
    Or **Import CSV / Excel**: a header row with an `address` (or url / ip / host) column, plus optional
    `name`, `port` (default 8989), `tags`, `notes`, `fingerprint`. If `fingerprint` is given, it must match.
-3. Tick the servers, choose the credential, confirm you trust the listed certificates, and enrol.
+3. Tick the servers, choose the credential, confirm you trust the listed certificates, and enroll.
 
 A shared token is only as safe as the least-trusted server holding it: anything presenting a
-certificate you accept during bulk enrolment receives it. Prefer importing fingerprints from your
+certificate you accept during bulk enrollment receives it. Prefer importing fingerprints from your
 config management, and rotate the credential if any server is compromised.
 
 ### Admin CLI (run on the Vanguard host, as the user that owns the data dir: `sudo -u vanguard …` for packages)
@@ -139,7 +144,7 @@ config management, and rotate the credential if any server is compromised.
 ```
 vanguard admin create    -username NAME [-role admin|operator]
 vanguard admin password  -username NAME     # reset a password, ends their sessions
-vanguard admin reset-2fa -username NAME     # lost authenticator: re-enrol at next sign-in
+vanguard admin reset-2fa -username NAME     # lost authenticator: re-enroll at next sign-in
 ```
 
 ### Development
@@ -150,6 +155,26 @@ cd web && npm run dev       # Vite on :5173, proxies /api to the backend
 make test                   # go test ./... + svelte-check
 ```
 
+
+## Connect (sign-in handoff)
+
+**Connect ↗** on a server card opens that server's Webux in a new tab, signed in. It needs
+Webux with sign-in handoff (`POST /api/auth/handoff`), and the server's credential in
+Vanguard must be its **SSO bypass token**: Webux only issues sign-in links to bypass-token
+callers.
+
+1. Vanguard (admin operators only) asks the node, with the bypass token, for a one-time
+   link for **your Vanguard username**.
+2. Your browser opens `https://node:8989/auth/handoff?code=…`. The code works once, for
+   60 seconds, and is held only in Webux's memory as a hash.
+3. Webux sets its normal 24-hour session cookie and opens the dashboard.
+
+Who you are on the node: Webux sees your Vanguard username (e.g. `alice`), not `sso`, so
+its audit log and header show you. Webux's terminal runs as the Linux user of that name if
+it exists on the node; if not, it falls back to Webux's own process user (root on a
+packaged install), exactly as it does for the bypass token today. If the node sets
+`allowed_users`, your name must be in it. Both Vanguard and Webux audit every handoff.
+Your browser must trust (or have accepted) the node's certificate.
 ## Security design
 
 | Area | Choice |
@@ -163,14 +188,14 @@ make test                   # go test ./... + svelte-check
 | CSRF | every non-GET request needs `X-Requested-With: vanguard` and a same-origin `Origin` |
 | Headers | strict CSP, HSTS, `frame-ancestors 'none'`, nosniff, no-referrer |
 | Secrets at rest | TOTP seeds and node tokens sealed with AES-256-GCM; key in `data_dir/secret.key` (0600), separate from the DB |
-| Node TLS | certificate pinned by SHA-256 fingerprint at enrolment; a mismatch marks the node `error` and sends nothing |
-| Audit | every sign-in step, enrolment, node and operator change, with operator, IP and outcome |
+| Node TLS | certificate pinned by SHA-256 fingerprint at enrollment; a mismatch marks the node `error` and sends nothing |
+| Audit | every sign-in step, enrollment, node and operator change, with operator, IP and outcome |
 
 ## How Vanguard talks to Webux today, and its limits
 
 Vanguard authenticates to each node with Webux's `X-Webux-Token` bypass token. That
 token is root-equivalent on the node, which is why it is encrypted at rest and only admins
-can enrol nodes. Vanguard keeps the `webux_session` cookie Webux returns, so polling reuses
+can enroll nodes. Vanguard keeps the `webux_session` cookie Webux returns, so polling reuses
 one Webux session instead of creating a new session row per request.
 
 Planned Webux-side changes (separate PR to `webux`): a scoped, hashed Vanguard API token

@@ -41,6 +41,8 @@ type Node struct {
 	LastError    string          `json:"last_error"`
 	Info         json.RawMessage `json:"info"`
 	Stats        json.RawMessage `json:"stats"`
+	Scores       json.RawMessage `json:"scores"` // see Scores
+	ScoresAt     int64           `json:"scores_at"`
 }
 
 // Input is what an admin supplies to create or edit a node.
@@ -109,16 +111,17 @@ func (in *Input) normalise(requireToken bool) error {
 }
 
 const nodeCols = `n.id, n.name, n.url, n.fingerprint, n.tags, n.notes, n.credential_id, COALESCE(c.name, ''),
-	n.created_at, n.created_by, n.status, n.last_seen_at, n.last_polled_at, n.last_error, n.info_json, n.stats_json`
+	n.created_at, n.created_by, n.status, n.last_seen_at, n.last_polled_at, n.last_error, n.info_json, n.stats_json,
+	n.scores_json, n.scores_at`
 
 const nodeFrom = ` FROM nodes n LEFT JOIN credentials c ON c.id = n.credential_id`
 
 func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	var n Node
-	var tags, info, stats string
+	var tags, info, stats, scores string
 	var cred sql.NullInt64
 	err := row.Scan(&n.ID, &n.Name, &n.URL, &n.Fingerprint, &tags, &n.Notes, &cred, &n.Credential, &n.CreatedAt, &n.CreatedBy,
-		&n.Status, &n.LastSeenAt, &n.LastPolledAt, &n.LastError, &info, &stats)
+		&n.Status, &n.LastSeenAt, &n.LastPolledAt, &n.LastError, &info, &stats, &scores, &n.ScoresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -132,7 +135,7 @@ func scanNode(row interface{ Scan(...any) error }) (*Node, error) {
 	if tags != "" {
 		n.Tags = strings.Split(tags, ",")
 	}
-	n.Info, n.Stats = json.RawMessage(info), json.RawMessage(stats)
+	n.Info, n.Stats, n.Scores = json.RawMessage(info), json.RawMessage(stats), json.RawMessage(scores)
 	return &n, nil
 }
 
@@ -297,4 +300,8 @@ func (s *Store) recordPoll(id int64, status, errMsg string, info, stats []byte) 
 		errMsg = errMsg[:500]
 	}
 	s.DB.Exec(`UPDATE nodes SET status=?, last_error=?, last_polled_at=? WHERE id=?`, status, errMsg, now, id)
+}
+
+func (s *Store) recordScores(id int64, scores []byte) {
+	s.DB.Exec(`UPDATE nodes SET scores_json=?, scores_at=? WHERE id=?`, string(scores), time.Now().Unix(), id)
 }
