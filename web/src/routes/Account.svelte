@@ -47,6 +47,13 @@
 </div>
 
 <div class="cols">
+  {#if session.operator?.source === 'pam'}
+  <div class="card">
+    <h3>Password</h3>
+    <p class="text">You sign in with your Linux account on this server (PAM), so your password is managed there.
+      Change it on the host with <code>passwd</code>.</p>
+  </div>
+  {:else}
   <div class="card">
     <h3>Change password</h3>
     {#if pwErr}<div class="alert alert-error">{pwErr}</div>{/if}
@@ -58,6 +65,7 @@
     </div>
     <button class="btn btn-primary" style="margin-top:1rem" onclick={changePassword}>Update password</button>
   </div>
+  {/if}
 
   <div class="card">
     <h3>Two-factor authentication</h3>

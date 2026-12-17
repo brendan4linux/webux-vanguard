@@ -27,6 +27,9 @@ const (
 	RoleAdmin    = "admin"
 	RoleOperator = "operator"
 
+	SourceLocal = "local" // Vanguard-only account (argon2id password)
+	SourcePAM   = "pam"   // the host's Linux account, checked through PAM
+
 	pendingTTL      = 5 * time.Minute
 	maxMFAAttempts  = 5
 	maxFailedLogins = 5
@@ -41,15 +44,19 @@ var (
 	ErrNotFound           = errors.New("not found")
 	ErrExists             = errors.New("already exists")
 	ErrLastAdmin          = errors.New("cannot remove or disable the last active admin")
+	ErrNotInGroup         = errors.New("not a member of the required group")
+	ErrHostManaged        = errors.New("this account's password is managed by the server (PAM); change it there")
 
 	usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,31}$`)
 )
 
-// Operator is a Vanguard user account (never a Webux/Unix account).
+// Operator is a Vanguard user account: either a local account or a Linux
+// account on this host that signed in through PAM.
 type Operator struct {
 	ID          int64  `json:"id"`
 	Username    string `json:"username"`
 	Role        string `json:"role"`
+	Source      string `json:"source"`
 	TOTPEnabled bool   `json:"totp_enabled"`
 	Disabled    bool   `json:"disabled"`
 	CreatedAt   int64  `json:"created_at"`
@@ -66,6 +73,15 @@ type Session struct {
 	ExpiresAt   int64
 }
 
+// PAMPolicy lets Linux users of this host sign in, like Webux: the host
+// must accept the password and the user must be in Group.
+type PAMPolicy struct {
+	System      System
+	Group       string
+	AdminGroup  string // optional; see config.PAMConfig
+	DefaultRole string
+}
+
 // Service owns operator, 2FA and session state.
 type Service struct {
 	DB          *sql.DB
@@ -73,6 +89,7 @@ type Service struct {
 	IdleTimeout time.Duration
 	MaxLifetime time.Duration
 	Now         func() time.Time
+	PAM         *PAMPolicy // nil = PAM sign-in disabled
 }
 
 func (s *Service) now() time.Time {
@@ -91,12 +108,12 @@ func totpAAD(opID int64) string { return fmt.Sprintf("operator:%d:totp", opID) }
 
 // ── Operators ──────────────────────────────────────────────────────────────
 
-const opCols = `id, username, role, totp_enabled, disabled, created_at, last_login_at`
+const opCols = `id, username, role, source, totp_enabled, disabled, created_at, last_login_at`
 
 func scanOperator(row interface{ Scan(...any) error }) (*Operator, error) {
 	var o Operator
 	var totp, dis int
-	if err := row.Scan(&o.ID, &o.Username, &o.Role, &totp, &dis, &o.CreatedAt, &o.LastLoginAt); err != nil {
+	if err := row.Scan(&o.ID, &o.Username, &o.Role, &o.Source, &totp, &dis, &o.CreatedAt, &o.LastLoginAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -230,41 +247,46 @@ func (s *Service) DeleteOperator(id int64) error {
 }
 
 // Authenticate verifies a username/password with per-account lockout.
-// It always performs one argon2 verification so timing doesn't reveal
-// whether the username exists.
+// A local account is checked against its argon2id hash. Any other name is
+// handed to PAM (when enabled): the host must accept the password and the
+// user must be in the configured group; the operator row is created on first
+// sign-in. Local accounts win when a name exists in both places.
+// It always performs a password check so timing doesn't reveal whether
+// the username exists.
 func (s *Service) Authenticate(username, password string) (*Operator, error) {
 	var (
-		id          int64
-		hash        string
-		failed, dis int
-		lockedUntil int64
+		id              int64
+		name, hash, src string
+		failed, dis     int
+		lockedUntil     int64
 	)
-	err := s.DB.QueryRow(`SELECT id, password_hash, failed_attempts, locked_until, disabled FROM operators WHERE username = ?`,
-		username).Scan(&id, &hash, &failed, &lockedUntil, &dis)
-	if errors.Is(err, sql.ErrNoRows) {
-		VerifyPassword(password, dummyHash)
-		return nil, ErrInvalidCredentials
-	}
-	if err != nil {
+	err := s.DB.QueryRow(`SELECT id, username, password_hash, source, failed_attempts, locked_until, disabled FROM operators WHERE username = ?`,
+		username).Scan(&id, &name, &hash, &src, &failed, &lockedUntil, &dis)
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
+	if !found || src == SourcePAM {
+		if s.PAM == nil {
+			VerifyPassword(password, dummyHash)
+			return nil, ErrInvalidCredentials
+		}
+		// Usernames are case-insensitive in Vanguard but not on Linux:
+		// only the exact name that was provisioned may use the row.
+		if found && name != username {
+			VerifyPassword(password, dummyHash)
+			return nil, ErrInvalidCredentials
+		}
+		return s.authenticatePAM(username, password, found, id, failed, lockedUntil, dis == 1)
+	}
+
 	now := s.now().Unix()
 	ok := VerifyPassword(password, hash)
 	if lockedUntil > now {
 		return nil, ErrLocked
 	}
 	if !ok {
-		failed++
-		lock := int64(0)
-		if failed >= maxFailedLogins {
-			lock = now + int64(lockoutDuration.Seconds())
-			failed = 0
-		}
-		s.DB.Exec(`UPDATE operators SET failed_attempts=?, locked_until=? WHERE id=?`, failed, lock, id)
-		if lock > 0 {
-			return nil, ErrLocked
-		}
-		return nil, ErrInvalidCredentials
+		return nil, s.recordFailure(id, failed)
 	}
 	if dis == 1 {
 		return nil, ErrDisabled
@@ -273,12 +295,122 @@ func (s *Service) Authenticate(username, password string) (*Operator, error) {
 	return s.GetOperator(id)
 }
 
+// recordFailure counts a bad password and locks the account after too many.
+func (s *Service) recordFailure(id int64, failed int) error {
+	now := s.now().Unix()
+	failed++
+	lock := int64(0)
+	if failed >= maxFailedLogins {
+		lock = now + int64(lockoutDuration.Seconds())
+		failed = 0
+	}
+	s.DB.Exec(`UPDATE operators SET failed_attempts=?, locked_until=? WHERE id=?`, failed, lock, id)
+	if lock > 0 {
+		return ErrLocked
+	}
+	return ErrInvalidCredentials
+}
+
+func (s *Service) authenticatePAM(username, password string, found bool, id int64, failed int, lockedUntil int64, disabled bool) (*Operator, error) {
+	p := s.PAM
+	if found && lockedUntil > s.now().Unix() {
+		return nil, ErrLocked
+	}
+	if err := p.System.Authenticate(username, password); err != nil {
+		if found {
+			return nil, s.recordFailure(id, failed)
+		}
+		return nil, ErrInvalidCredentials
+	}
+	groups, err := p.System.Groups(username)
+	if err != nil {
+		return nil, fmt.Errorf("%w: group lookup failed: %v", ErrNotInGroup, err)
+	}
+	if !contains(groups, p.Group) {
+		return nil, fmt.Errorf("%w %q", ErrNotInGroup, p.Group)
+	}
+	role := p.DefaultRole
+	if p.AdminGroup != "" {
+		role = RoleOperator
+		if contains(groups, p.AdminGroup) {
+			role = RoleAdmin
+		}
+	}
+	if !found {
+		if err := ValidateUsername(username); err != nil {
+			return nil, fmt.Errorf("%w (Linux user %q cannot be a Vanguard operator: %v)", ErrInvalidCredentials, username, err)
+		}
+		res, err := s.DB.Exec(`INSERT INTO operators (username, password_hash, role, source, created_at) VALUES (?,?,?,?,?)`,
+			username, "", role, SourcePAM, s.now().Unix())
+		if err != nil {
+			return nil, err
+		}
+		id, _ = res.LastInsertId()
+		return s.GetOperator(id)
+	}
+	if disabled {
+		return nil, ErrDisabled
+	}
+	if p.AdminGroup != "" {
+		s.DB.Exec(`UPDATE operators SET role=? WHERE id=?`, role, id)
+	}
+	s.DB.Exec(`UPDATE operators SET failed_attempts=0, locked_until=0 WHERE id=?`, id)
+	return s.GetOperator(id)
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// RevokeLostAccess ends the sessions of PAM operators who can no longer sign
+// in: PAM was turned off, their Linux account is gone, or they left the
+// group. Returns the affected usernames. Call periodically.
+func (s *Service) RevokeLostAccess() []string {
+	rows, err := s.DB.Query(`SELECT DISTINCT o.id, o.username FROM operators o
+		JOIN sessions se ON se.operator_id = o.id WHERE o.source = ?`, SourcePAM)
+	if err != nil {
+		return nil
+	}
+	type op struct {
+		id   int64
+		name string
+	}
+	var list []op
+	for rows.Next() {
+		var o op
+		if rows.Scan(&o.id, &o.name) == nil {
+			list = append(list, o)
+		}
+	}
+	rows.Close()
+	var revoked []string
+	for _, o := range list {
+		if s.PAM != nil {
+			if groups, err := s.PAM.System.Groups(o.name); err == nil && contains(groups, s.PAM.Group) {
+				continue
+			}
+		}
+		if s.DeleteOperatorSessions(o.id, "") == nil {
+			revoked = append(revoked, o.name)
+		}
+	}
+	return revoked
+}
+
 // ChangePassword verifies the current password then sets a new one and ends
 // every other session for the account.
 func (s *Service) ChangePassword(id int64, current, next, keepTokenHash string) error {
-	var hash, username string
-	if err := s.DB.QueryRow(`SELECT password_hash, username FROM operators WHERE id=?`, id).Scan(&hash, &username); err != nil {
+	var hash, username, src string
+	if err := s.DB.QueryRow(`SELECT password_hash, username, source FROM operators WHERE id=?`, id).Scan(&hash, &username, &src); err != nil {
 		return err
+	}
+	if src == SourcePAM {
+		return ErrHostManaged
 	}
 	if !VerifyPassword(current, hash) {
 		return ErrInvalidCredentials
@@ -288,6 +420,11 @@ func (s *Service) ChangePassword(id int64, current, next, keepTokenHash string) 
 
 // SetPassword sets a password without checking the old one (CLI / admin reset).
 func (s *Service) SetPassword(id int64, username, pw, keepTokenHash string) error {
+	if o, err := s.GetOperator(id); err != nil {
+		return err
+	} else if o.Source == SourcePAM {
+		return ErrHostManaged
+	}
 	if err := ValidatePassword(pw, username); err != nil {
 		return err
 	}
@@ -484,7 +621,7 @@ func (s *Service) Lookup(tok string) (*Session, *Operator, error) {
 		return nil, nil, ErrNoSession
 	}
 	op, err := s.GetOperator(sess.OperatorID)
-	if err != nil || op.Disabled {
+	if err != nil || op.Disabled || (op.Source == SourcePAM && s.PAM == nil) {
 		s.DeleteSession(h)
 		return nil, nil, ErrNoSession
 	}

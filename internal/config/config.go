@@ -4,7 +4,9 @@
 package config
 
 import (
+	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -21,6 +23,27 @@ type Config struct {
 	PollInterval time.Duration `yaml:"poll_interval"`
 
 	Session SessionConfig `yaml:"session"`
+
+	// PAM signs operators in with their Linux account on this host.
+	PAM PAMConfig `yaml:"pam"`
+}
+
+// PAMConfig controls sign-in with the host's own accounts, like Webux:
+// anyone who can log in to this server and is in Group may use Vanguard.
+// 2FA is still required after the PAM check.
+type PAMConfig struct {
+	// Enabled turns on PAM sign-in. Local Vanguard accounts keep working.
+	Enabled bool `yaml:"enabled"`
+	// Service is the /etc/pam.d file to use (falls back to "login" if missing).
+	Service string `yaml:"service"`
+	// Group a Linux user must belong to (primary or supplementary) to sign in.
+	Group string `yaml:"group"`
+	// AdminGroup, if set, makes its members admins and every other member of
+	// Group an operator, re-checked at each sign-in. If empty, new PAM users
+	// get DefaultRole once and admins can change it on the Operators page.
+	AdminGroup string `yaml:"admin_group"`
+	// DefaultRole for new PAM users when AdminGroup is empty: admin or operator.
+	DefaultRole string `yaml:"default_role"`
 }
 
 // SessionConfig controls operator session lifetime.
@@ -52,6 +75,32 @@ func Load(path string) (*Config, error) {
 	if v := os.Getenv("VANGUARD_DATA_DIR"); v != "" {
 		cfg.DataDir = v
 	}
+	if v := os.Getenv("VANGUARD_PAM_ENABLED"); v != "" {
+		cfg.PAM.Enabled = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+	}
+	if v := os.Getenv("VANGUARD_PAM_SERVICE"); v != "" {
+		cfg.PAM.Service = v
+	}
+	if v := os.Getenv("VANGUARD_PAM_GROUP"); v != "" {
+		cfg.PAM.Group = v
+	}
+	if v, ok := os.LookupEnv("VANGUARD_PAM_ADMIN_GROUP"); ok {
+		cfg.PAM.AdminGroup = v
+	}
+	if v := os.Getenv("VANGUARD_PAM_DEFAULT_ROLE"); v != "" {
+		cfg.PAM.DefaultRole = v
+	}
+	if cfg.PAM.Enabled {
+		if cfg.PAM.Group == "" {
+			return nil, errors.New("pam.group must be set when pam.enabled is true")
+		}
+		if cfg.PAM.Service == "" {
+			cfg.PAM.Service = "vanguard"
+		}
+		if cfg.PAM.DefaultRole != "admin" && cfg.PAM.DefaultRole != "operator" {
+			return nil, errors.New("pam.default_role must be admin or operator")
+		}
+	}
 	return cfg, nil
 }
 
@@ -64,6 +113,12 @@ func Defaults() *Config {
 		Session: SessionConfig{
 			IdleTimeout: 30 * time.Minute,
 			MaxLifetime: 12 * time.Hour,
+		},
+		PAM: PAMConfig{
+			Enabled:     true,
+			Service:     "vanguard",
+			Group:       "webux",
+			DefaultRole: "admin",
 		},
 	}
 }

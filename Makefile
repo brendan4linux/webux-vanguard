@@ -13,6 +13,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
 .PHONY: all web build test check dev clean install uninstall help \
+        build-pam release-pam release-pam-amd64 release-pam-arm64 release-pam-armv7 release-pam-386 \
         release release-amd64 release-arm64 release-armv7 release-386 \
         package package-amd64 package-arm64 package-armv7 checksums
 
@@ -63,6 +64,41 @@ release-armv7:
 
 release-386:
 	@$(MAKE) --no-print-directory _build_cross GOOS=linux GOARCH=386 GOARM= OUT_BINARY=$(OUT_DIR)/release/$(BINARY)-linux-386
+
+# ── PAM builds (CGO + libpam), preferred by the packages, like Webux ───────
+# Native:  apt install libpam0g-dev  |  dnf install pam-devel  |  pacman -S pam
+# Cross:   a C cross-compiler and that arch's libpam headers/libs, e.g. on
+#          Debian/Ubuntu: dpkg --add-architecture arm64 && apt install
+#          gcc-aarch64-linux-gnu libpam0g-dev:arm64   (CC is picked below)
+PAM_CC_amd64 := x86_64-linux-gnu-gcc
+PAM_CC_arm64 := aarch64-linux-gnu-gcc
+PAM_CC_armv7 := arm-linux-gnueabihf-gcc
+PAM_CC_386   := i686-linux-gnu-gcc
+HOST_ARCH    := $(shell go env GOARCH)
+
+## build-pam: PAM-enabled binary for this machine in ./build
+build-pam: web
+	@mkdir -p $(OUT_DIR)
+	CGO_ENABLED=1 go build -tags pam -ldflags "$(LDFLAGS)" -trimpath -o $(OUT_DIR)/$(BINARY) $(CMD_DIR)
+	@echo "✓ $(OUT_DIR)/$(BINARY) (PAM; needs libpam on the target)"
+
+_build_pam_cross:
+	@mkdir -p $(OUT_DIR)/release
+	@echo "  → PAM linux/$(GOARCH)$(if $(GOARM), v$(GOARM)) → $(OUT_BINARY) (CC=$(PCC))"
+	CGO_ENABLED=1 CC=$(PCC) GOOS=linux GOARCH=$(GOARCH) GOARM=$(GOARM) \
+		go build -tags pam -ldflags "$(LDFLAGS)" -trimpath -o $(OUT_BINARY) $(CMD_DIR)
+
+release-pam-amd64 release-pam-arm64 release-pam-armv7 release-pam-386:
+	@a=$(@:release-pam-%=%); \
+	case $$a in armv7) ga=arm; gm=7;; *) ga=$$a; gm=;; esac; \
+	cc=$(PAM_CC_$(@:release-pam-%=%)); \
+	[ "$$ga" = "$(HOST_ARCH)" ] && ! command -v $$cc >/dev/null 2>&1 && cc=cc; \
+	$(MAKE) --no-print-directory _build_pam_cross GOARCH=$$ga GOARM=$$gm PCC=$$cc \
+		OUT_BINARY=$(OUT_DIR)/release/$(BINARY)-pam-linux-$$a
+
+## release-pam: PAM builds for amd64, arm64, armv7 (needs cross toolchains; see above)
+release-pam: web
+	@$(MAKE) --no-print-directory release-pam-amd64 release-pam-arm64 release-pam-armv7
 
 ## release: build frontend then cross-compile amd64, arm64, armv7, 386
 release: web

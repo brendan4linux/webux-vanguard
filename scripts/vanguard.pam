@@ -1,0 +1,14 @@
+# /etc/pam.d/vanguard
+# PAM stack for Webux Vanguard sign-in (same idea as /etc/pam.d/webux).
+# Vanguard also requires membership of the group set in config.yaml
+# (pam.group, default "webux") and its own TOTP 2FA after this succeeds.
+#
+# Lines starting with "-" are skipped quietly if the module isn't installed.
+
+auth     sufficient  pam_unix.so
+# SSSD / LDAP / AD users:
+-auth    sufficient  pam_sss.so use_first_pass
+auth     required    pam_deny.so
+
+account  required    pam_unix.so
+-account [default=bad success=ok user_unknown=ignore module_unknown=ignore] pam_sss.so

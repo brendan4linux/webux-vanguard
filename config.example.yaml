@@ -14,3 +14,14 @@ poll_interval: 60s
 session:
   idle_timeout: 30m   # sign out after this long without activity
   max_lifetime: 12h   # hard limit regardless of activity
+
+# Sign in with this server's own Linux accounts through PAM, like Webux.
+# Anyone who can log in to this host AND is in `group` may use Vanguard;
+# they still set up and use 2FA (TOTP) after the PAM check.
+# Local accounts made with `vanguard admin create` keep working alongside.
+pam:
+  enabled: true
+  service: vanguard      # /etc/pam.d/vanguard (falls back to "login" if missing)
+  group: webux           # required Linux group (primary or supplementary)
+  admin_group: ""        # if set: its members are admins, the rest of `group` operators (synced each sign-in)
+  default_role: admin    # role for new PAM users when admin_group is empty

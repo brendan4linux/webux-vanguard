@@ -55,10 +55,10 @@
 <div class="page-header">
   <div>
     <h1>Operators</h1>
-    <div class="subtitle">Vanguard accounts · 2FA is mandatory for everyone</div>
+    <div class="subtitle">Server accounts appear after their first sign-in · 2FA is mandatory for everyone</div>
   </div>
   <div class="actions">
-    <button class="btn btn-primary" onclick={() => { form = { username: '', password: '', role: 'operator' }; formError = ''; open = true; }}>+ Add operator</button>
+    <button class="btn btn-primary" onclick={() => { form = { username: '', password: '', role: 'operator' }; formError = ''; open = true; }}>+ Add local account</button>
   </div>
 </div>
 
@@ -70,12 +70,13 @@
     <div class="skeleton" style="height:100px;margin:1rem"></div>
   {:else}
     <table class="data-table">
-      <thead><tr><th>Username</th><th>Role</th><th>2FA</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
+      <thead><tr><th>Username</th><th>Sign-in</th><th>Role</th><th>2FA</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
       <tbody>
         {#each ops as o (o.id)}
           {@const self = o.id === session.operator?.id}
           <tr>
             <td class="mono" style="color:var(--text-primary)">{o.username}{#if self} <span class="badge badge-gray">you</span>{/if}</td>
+            <td>{#if o.source === 'pam'}<span class="badge badge-blue" title="Linux account on this server, checked through PAM and the access group">server</span>{:else}<span class="badge badge-gray" title="Vanguard-only account with its own password">local</span>{/if}</td>
             <td>
               <select class="input" style="width:auto;padding:0.2rem 0.4rem" value={o.role} disabled={self}
                 onchange={(e) => update(o, { role: (e.currentTarget as HTMLSelectElement).value as Operator['role'] })}>

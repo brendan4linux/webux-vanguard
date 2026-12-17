@@ -10,7 +10,9 @@ tokens copied from `webux/web/src/app.css`), so it looks and feels native.
 
 What works today:
 
-- **Operator accounts** separate from Unix/Webux users, with `admin` and `operator` roles.
+- **Sign in with the server's own Linux accounts (PAM)**, like Webux: anyone who can log in to
+  the Vanguard host *and* is in the `webux` group (configurable) can sign in. Local break-glass
+  accounts still work. Roles: `admin` and `operator`.
 - **Mandatory TOTP 2FA**: every operator enrols an authenticator app at first sign-in
   (QR code or setup key), and gets 10 single-use recovery codes.
 - **Server inventory**: enrol Webux nodes by URL, pinned TLS certificate fingerprint and
@@ -38,7 +40,7 @@ Packages are built for the same distros and architectures as Webux:
 
 ```sh
 sudo apt install ./vanguard_0.2.0_amd64.deb            # or: dnf install / pacman -U
-sudo -u vanguard vanguard admin create -username alice  # first admin; prompts for a password
+sudo usermod -aG webux alice                            # alice can now sign in with her Linux password + 2FA
 # → https://<host>:9443
 ```
 
@@ -46,7 +48,8 @@ The package installs `/usr/local/bin/vanguard`, a hardened systemd unit (plus a 
 and `/etc/vanguard/config.yaml` (kept on upgrade). It creates a `vanguard` system user: the service
 does not run as root, and `/var/lib/vanguard` (database, `secret.key`, TLS cert) is owner-only.
 Run admin commands as that user; `vanguard admin` refuses to run as root against its data dir.
-Removing the package keeps `/var/lib/vanguard`.
+Removing the package keeps `/var/lib/vanguard`. It also installs `/etc/pam.d/vanguard` and creates
+the `webux` group if it is missing.
 
 With the `.tar.gz`: `sudo tar xzf vanguard-<ver>-linux-<arch>.tar.gz -C / && sudo sh /usr/local/share/vanguard/install.sh`.
 
@@ -62,12 +65,51 @@ and `zstd` + `bsdtar`/`libarchive-tools` (for `.pkg.tar.zst`); missing tools ski
 Step by step: `make release` (binaries for amd64, arm64, armv7, 386 in `build/release/`), then
 `make package` or `make package-arm64`. The binary is pure Go, so every arch builds from any host.
 
+### Signing in with Linux accounts (PAM)
+
+Like Webux, Vanguard checks passwords against the host itself, then adds what Webux lacks:
+
+1. **PAM**: the password goes through `/etc/pam.d/vanguard` (auth + account stacks; falls back
+   to `login` if that file is missing). The shipped file uses `pam_unix` and, if installed, `pam_sss`
+   for SSSD/LDAP/AD users.
+2. **Group**: the user must be in `pam.group` (default `webux`), primary or supplementary, looked up
+   through NSS (`id -Gn`), so directory groups count too.
+3. **2FA**: then the usual TOTP enrolment (first time) or code. PAM alone never grants access.
+
+The first successful sign-in creates the operator (shown as **server** on the Operators page).
+Removing someone from the group ends their open sessions within a minute and blocks new sign-ins;
+disabling them on the Operators page blocks them regardless of PAM. Their password is changed
+on the host (`passwd`), not in Vanguard. A local account with the same name takes precedence.
+
+```yaml
+pam:
+  enabled: true
+  service: vanguard      # /etc/pam.d/<service>
+  group: webux           # required group
+  admin_group: ""        # if set: its members are admins, the rest of `group` operators (re-synced each sign-in)
+  default_role: admin    # role for new PAM users when admin_group is empty (Webux gives everyone full access)
+```
+
+Environment overrides: `VANGUARD_PAM_ENABLED`, `VANGUARD_PAM_SERVICE`, `VANGUARD_PAM_GROUP`,
+`VANGUARD_PAM_ADMIN_GROUP`, `VANGUARD_PAM_DEFAULT_ROLE`.
+
+The service still runs as the unprivileged `vanguard` user; the systemd unit grants it only
+`CAP_DAC_READ_SEARCH` so `pam_unix` can read `/etc/shadow`. (Without systemd, the post-install
+script adds `vanguard` to the `shadow` group where that group exists.)
+
+**PAM vs static builds**, as in Webux: `make build-pam` / `make release-pam-<arch>` link libpam
+(CGO; needs `libpam0g-dev` or `pam-devel`, plus a cross compiler and that arch's libpam for ARM,
+see the Makefile) and are what the packages use when present. The PAM binaries need glibc 2.34+
+(Ubuntu 22.04+, Debian 12+, RHEL 9+). The plain `make build` / `make release` binary is pure Go and checks
+`/etc/shadow` directly (yescrypt, SHA-512/256, MD5, bcrypt) with the same group and 2FA rules, but
+only covers local accounts: no SSSD/LDAP or custom PAM modules.
+
 ### Run from source
 
 ```sh
-make build                                   # needs Go 1.25+ and Node 20+
+make build-pam                               # needs Go 1.25+, Node 20+, libpam0g-dev (or `make build`)
 sudo mkdir -p /etc/vanguard && sudo cp config.example.yaml /etc/vanguard/config.yaml
-sudo ./build/vanguard admin create -username alice      # first admin; prompts for a password
+sudo cp scripts/vanguard.pam /etc/pam.d/vanguard && sudo groupadd -f webux && sudo usermod -aG webux alice
 sudo ./build/vanguard                                   # https://<host>:9443
 ```
 
@@ -112,7 +154,8 @@ make test                   # go test ./... + svelte-check
 
 | Area | Choice |
 |---|---|
-| Passwords | argon2id (m=64 MiB, t=3, p=2), min 12 chars; constant-time check, dummy hash for unknown users |
+| Host accounts | PAM auth + account stacks (locked/expired accounts refused), then group membership, then 2FA; group re-checked every minute for open sessions |
+| Local passwords | argon2id (m=64 MiB, t=3, p=2), min 12 chars; constant-time check, dummy hash for unknown users |
 | Brute force | 10 login attempts / IP / 15 min; account locked 15 min after 5 bad passwords; one generic error message |
 | 2FA | RFC 6238 TOTP (SHA-1, 6 digits, 30 s, ±1 step), replay-protected (each step accepted once); 5 wrong codes end the pending sign-in |
 | Recovery | 10 single-use codes, stored as SHA-256; regenerating needs a current TOTP code |
