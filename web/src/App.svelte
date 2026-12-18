@@ -13,6 +13,8 @@
   import BulkAdd from './routes/BulkAdd.svelte';
   import Credentials from './routes/Credentials.svelte';
   import NotFound from './routes/NotFound.svelte';
+  import TerminalWindows from './control/TerminalWindows.svelte';
+  import { closeAllTerminals } from './control/terminals.svelte';
   import { api, SESSION_LOST, type Operator } from '$lib/api';
   import { session } from '$lib/session.svelte';
 
@@ -20,7 +22,7 @@
   let checking = $state(true);
 
   window.addEventListener('hashchange', () => { hash = window.location.hash || '#/'; });
-  window.addEventListener(SESSION_LOST, () => { session.operator = null; });
+  window.addEventListener(SESSION_LOST, () => { session.operator = null; closeAllTerminals(); });
 
   async function checkAuth() {
     try {
@@ -58,4 +60,5 @@
     </div>
   </div>
 </div>
+<TerminalWindows />
 {/if}

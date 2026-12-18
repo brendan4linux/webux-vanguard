@@ -24,6 +24,7 @@ type Server struct {
 	Audit   *audit.Log
 	Nodes   *nodes.Store
 	Poller  *nodes.Poller
+	Remote  *nodes.Remote
 	WebFS   fs.FS
 	Version string
 
@@ -74,6 +75,9 @@ func (s *Server) Handler() http.Handler {
 				r.Use(requireAdmin)
 				r.Post("/nodes/probe", s.probeNode)
 				r.Post("/nodes/{id}/connect", s.connectNode)
+				// Control panel: allow-listed Webux calls and a terminal, as this operator.
+				r.HandleFunc("/nodes/{id}/remote/*", s.remoteProxy)
+				r.Get("/nodes/{id}/terminal", s.nodeTerminal)
 				r.Post("/nodes/discover", s.discover)
 				r.Post("/nodes/import/parse", s.parseImport)
 				r.Post("/nodes/bulk", s.bulkCreateNodes)

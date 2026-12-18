@@ -133,24 +133,29 @@ type Client struct {
 	http  *http.Client
 }
 
+// pinnedTLS trusts exactly the certificate whose SHA-256 is fingerprint.
+func pinnedTLS(fingerprint string) *tls.Config {
+	pinned := fingerprint
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// Chain verification is replaced by fingerprint pinning below.
+		// Webux nodes default to self-signed certs, so CA validation would
+		// fail; pinning is strictly stronger for a known fleet.
+		InsecureSkipVerify: true, //nolint:gosec // see VerifyConnection
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 || Fingerprint(cs.PeerCertificates[0]) != pinned {
+				return ErrFingerprintMismatch
+			}
+			return nil
+		},
+	}
+}
+
 // NewClient builds a pinned client for a node.
 func NewClient(baseURL, fingerprint, token string) *Client {
-	pinned := fingerprint
 	tr := &http.Transport{
-		Proxy: nil, // nodes are on the local network; never route via a proxy
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			// Chain verification is replaced by fingerprint pinning below.
-			// Webux nodes default to self-signed certs, so CA validation would
-			// fail; pinning is strictly stronger for a known fleet.
-			InsecureSkipVerify: true, //nolint:gosec // see VerifyConnection
-			VerifyConnection: func(cs tls.ConnectionState) error {
-				if len(cs.PeerCertificates) == 0 || Fingerprint(cs.PeerCertificates[0]) != pinned {
-					return ErrFingerprintMismatch
-				}
-				return nil
-			},
-		},
+		Proxy:                 nil, // nodes are on the local network; never route via a proxy
+		TLSClientConfig:       pinnedTLS(fingerprint),
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
@@ -236,8 +241,12 @@ var ErrHandoffUnsupported = errors.New("this server's Webux does not support Con
 // Handoff asks the node for a one-time browser sign-in link for username and
 // returns its absolute URL. Always sent with the token (never the cached
 // session cookie): Webux only issues links to bypass-token callers.
-func (c *Client) Handoff(ctx context.Context, username string) (string, error) {
-	body, _ := json.Marshal(map[string]string{"username": username})
+func (c *Client) Handoff(ctx context.Context, username, next string) (string, error) {
+	in := map[string]string{"username": username}
+	if next != "" {
+		in["next"] = next // older Webux ignores it and lands on the dashboard
+	}
+	body, _ := json.Marshal(in)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/auth/handoff", bytes.NewReader(body))
 	if err != nil {
 		return "", err

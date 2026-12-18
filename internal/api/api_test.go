@@ -64,6 +64,7 @@ func newHarness(t *testing.T) *harness {
 	store := &nodes.Store{DB: d, Box: box}
 	s := &Server{Auth: h.auth, Audit: &audit.Log{DB: d}, Nodes: store,
 		Poller: &nodes.Poller{Store: store, Interval: time.Hour},
+		Remote: &nodes.Remote{Store: store},
 		WebFS:  fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}, Version: "test"}
 	h.srv = httptest.NewTLSServer(s.Handler())
 	t.Cleanup(h.srv.Close)

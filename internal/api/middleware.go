@@ -118,6 +118,9 @@ func csrfGuard(next http.Handler) http.Handler {
 		case "/api/nodes/bulk":
 			limit = 1 << 20 // up to 1000 servers
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/nodes/") && strings.Contains(r.URL.Path, "/remote/") {
+			limit = 2 << 20 // webserver configs, crontabs
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})

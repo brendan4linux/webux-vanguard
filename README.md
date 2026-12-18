@@ -22,6 +22,10 @@ What works today:
   tuning score (`/api/health`, `/api/hardening`, `/api/performance`) and shows them per server.
 - **Connect**: admins can open any server's own Webux, already signed in, from the fleet
   overview. See *Connect (sign-in handoff)* below.
+- **Control** (v0.3): admins can manage a server from a side panel on the fleet overview,
+  without signing in to it: services, disks, users, ports, interfaces, firewall, service
+  map, containers, databases, webservers, packages, files, cron, and a terminal window.
+  See *Control panel* below.
 - **Shared credentials**: store one Webux token (e.g. a fleet-wide SSO bypass token) once,
   use it for many servers, and rotate it in one place.
 - **Bulk add**: scan IPv4 ranges (up to a /22) for Webux servers, or import a CSV/XLSX list,
@@ -175,6 +179,51 @@ it exists on the node; if not, it falls back to Webux's own process user (root o
 packaged install), exactly as it does for the bypass token today. If the node sets
 `allowed_users`, your name must be in it. Both Vanguard and Webux audit every handoff.
 Your browser must trust (or have accepted) the node's certificate.
+
+Connect can also land on a given page (`POST /api/nodes/{id}/connect {"next":"#/files?path=/etc"}`);
+the Control panel uses this for the sections that continue in the node's own Webux.
+
+## Control panel
+
+**Control** on a server card (admins only) opens a side panel that uses that server's
+Webux pages from inside Vanguard. Your browser only ever talks to Vanguard; Vanguard calls
+the node over its pinned TLS connection with the node's credential, **acting as you**.
+
+| Section | In the panel | Continues in the node's Webux (new tab, signed in) |
+|---|---|---|
+| Services | search, start/stop, restart, enable/disable, view logs | full journal (Logs page ↗) |
+| Disks | disks, volume groups, mounts | browse usage, extend volumes |
+| Users | users & groups, create, lock/unlock, delete | |
+| Logs | | whole section |
+| Ports & Sockets | all/TCP/UDP, search | migration template |
+| Interfaces | interfaces with live bandwidth, bring up/down, routes | |
+| Firewall | rules, add/delete rule, enable/disable | |
+| Service Map | services, connections | topology |
+| Containers | containers and images, start/stop/restart, logs, run | |
+| Databases | detected instances, MySQL/MariaDB security checks | connect and query |
+| Webservers, Packages, Cron | same as Webux | |
+| Files | top-level listing | opening any folder |
+| Ansible, Puppet, Migration | | whole section |
+| Terminal | floating window: minimize, maximize, hide, restore; keeps running while you browse Vanguard | |
+
+How it works:
+
+- Calls go to `/api/nodes/{id}/remote/<webux api path>`. Vanguard forwards only an
+  allow-list of Webux API calls (`internal/nodes/remote.go`): nothing in Webux's settings,
+  auth, AI, file editing, database queries, process kills, or Ansible/Puppet runs.
+- Vanguard sends the node's token plus `X-Webux-Act-As: <your username>`. A Webux with
+  this support treats the call as you: its audit log shows `user=<you> via=bypass
+  actor=vanguard:<you>`, and the terminal starts as your Linux user (falling back to
+  Webux's own user if no such account exists, as with Connect). Each operator gets their
+  own Webux session cookie per node.
+- The terminal is a WebSocket (`/api/nodes/{id}/terminal`, same-origin only) bridged to the
+  node's `/ws/terminal`. Vanguard refuses to open it on a Webux that doesn't confirm
+  `X-Webux-Acting-As`, so an older Webux can't silently hand you its own (root) shell. It
+  closes when your Vanguard session ends.
+- Every change made from the panel (any non-GET call) and every terminal opened is in
+  Vanguard's audit log as `node.remote` / `node.terminal`.
+- Needs Webux with `X-Webux-Act-As` (webux PR "act as operator") for correct attribution
+  and the terminal; reads and actions work against older Webux, attributed to `sso`.
 ## Security design
 
 | Area | Choice |

@@ -169,7 +169,8 @@ func serve(cfgPath string) error {
 	}
 	srv := &api.Server{
 		Auth: d.auth, Audit: auditLog, Nodes: store, Poller: poller,
-		WebFS: dist, Version: version,
+		Remote: &nodes.Remote{Store: store},
+		WebFS:  dist, Version: version,
 	}
 
 	tlsCfg, err := tlsutil.Load(tlsutil.Config{CertFile: d.cfg.TLSCertFile, KeyFile: d.cfg.TLSKeyFile, DataDir: d.cfg.DataDir})
