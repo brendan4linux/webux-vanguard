@@ -193,12 +193,12 @@ func (p *Poller) releaseScores(id int64) {
 }
 
 // Handoff gets a one-time Webux sign-in link on node id for username.
-func (p *Poller) Handoff(ctx context.Context, id int64, username string) (string, error) {
+func (p *Poller) Handoff(ctx context.Context, id int64, username, next string) (string, error) {
 	c, err := p.client(id)
 	if err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return c.Handoff(ctx, username)
+	return c.Handoff(ctx, username, next)
 }

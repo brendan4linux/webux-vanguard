@@ -186,7 +186,8 @@ func serve(cfgPath string) error {
 	}
 	srv := &api.Server{
 		Auth: d.auth, Audit: auditLog, Nodes: store, Poller: poller,
-		Jobs: jobs, Settings: appSettings, OIDC: &auth.OIDC{},
+		Remote: &nodes.Remote{Store: store},
+		Jobs:   jobs, Settings: appSettings, OIDC: &auth.OIDC{},
 		WebFS: dist, Version: version,
 	}
 

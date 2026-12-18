@@ -3,6 +3,7 @@
   import { api, type FleetNode } from '$lib/api';
   import { ago, pct, uptime, statusDot, statusBadge, scoreClass } from '$lib/format';
   import { isAdmin, noteFleet } from '$lib/session.svelte';
+  import ControlPanel from '../control/ControlPanel.svelte';
 
   let nodes = $state<FleetNode[]>([]);
   let loading = $state(true);
@@ -43,6 +44,10 @@
       error = `Connect to ${n.name}: ${e.message}`;
     } finally { connecting[n.id] = false; }
   }
+
+  // Control panel: drive this server's Webux from here, without signing in.
+  let controlId = $state<number | null>(null);
+  let controlNode = $derived(nodes.find(n => n.id === controlId) ?? null);
 
   const scoreRows = (n: FleetNode) => [
     { key: 'HEALTH', title: 'System health checks', s: n.scores?.health },
@@ -135,6 +140,8 @@
               onclick={() => connect(n)} disabled={connecting[n.id]}>
               {connecting[n.id] ? 'Connecting…' : 'Connect ↗'}
             </button>
+            <button class="btn connect" title="Manage this server from here: services, users, firewall, packages, terminal…"
+              onclick={() => (controlId = n.id)}>Control</button>
           {/if}
           <button class="btn btn-ghost poll" title="Poll now" onclick={() => poll(n)} disabled={polling[n.id]}>
             {polling[n.id] ? '…' : '↻'}
@@ -173,6 +180,10 @@
       </div>
     {/each}
   </div>
+{/if}
+
+{#if controlNode}
+  <ControlPanel node={controlNode} onclose={() => (controlId = null)} />
 {/if}
 
 <style>

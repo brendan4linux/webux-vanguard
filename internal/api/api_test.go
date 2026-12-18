@@ -67,6 +67,7 @@ func newHarness(t *testing.T) *harness {
 	st := &settings.Store{DB: d, Box: box}
 	s := &Server{Auth: h.auth, Audit: &audit.Log{DB: d}, Nodes: store,
 		Poller:   &nodes.Poller{Store: store, Interval: time.Hour},
+		Remote:   &nodes.Remote{Store: store},
 		Settings: st, OIDC: &auth.OIDC{},
 		Jobs:  &nodes.JobRunner{Store: store, Interval: st.DiscoveryInterval, Timeout: 20 * time.Second},
 		WebFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}, Version: "test"}

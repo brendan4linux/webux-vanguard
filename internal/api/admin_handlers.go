@@ -76,14 +76,27 @@ func (s *Server) connectNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "node not found")
 		return
 	}
+	var req connectRequest
+	if err := decodeOptional(r, &req); err != nil {
+		writeError(w, 400, "invalid JSON body")
+		return
+	}
+	if !validNext(req.Next) {
+		writeError(w, 400, "invalid Webux page")
+		return
+	}
 	op := operatorFrom(r)
-	link, err := s.Poller.Handoff(r.Context(), id, op.Username)
+	link, err := s.Poller.Handoff(r.Context(), id, op.Username, req.Next)
 	if err != nil {
 		s.Audit.Record(op.Username, "node.connect", n.Name, err.Error(), clientIP(r), false)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.Audit.Record(op.Username, "node.connect", n.Name, "signed in to Webux as "+op.Username, clientIP(r), true)
+	detail := "signed in to Webux as " + op.Username
+	if req.Next != "" {
+		detail += " → " + req.Next
+	}
+	s.Audit.Record(op.Username, "node.connect", n.Name, detail, clientIP(r), true)
 	writeJSON(w, 200, map[string]string{"url": link, "username": op.Username})
 }
 
@@ -171,6 +184,7 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
+	s.Remote.Forget(id)
 	s.Audit.Record(op.Username, "node.delete", n.Name, n.URL, clientIP(r), true)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
