@@ -12,6 +12,7 @@
   import Account from './routes/Account.svelte';
   import BulkAdd from './routes/BulkAdd.svelte';
   import Credentials from './routes/Credentials.svelte';
+  import Settings from './routes/Settings.svelte';
   import NotFound from './routes/NotFound.svelte';
   import { api, SESSION_LOST, type Operator } from '$lib/api';
   import { session } from '$lib/session.svelte';
@@ -40,8 +41,9 @@
     '#/account':   Account,
     '#/bulk':      BulkAdd,
     '#/credentials': Credentials,
+    '#/settings':  Settings,
   };
-  let CurrentPage = $derived(routes[hash] ?? NotFound);
+  let CurrentPage = $derived(routes[hash.split('?')[0]] ?? NotFound);
 </script>
 
 {#if checking}

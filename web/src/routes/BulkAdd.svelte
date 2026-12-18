@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { api, upload, type Candidate, type Credential, type FleetNode } from '$lib/api';
-  import { fingerprint } from '$lib/format';
+  import { onMount, onDestroy } from 'svelte';
+  import { api, upload, type Candidate, type Credential, type DiscoveryJob, type FleetNode } from '$lib/api';
+  import { ago, fingerprint, interval, until } from '$lib/format';
   import { noteFleet } from '$lib/session.svelte';
 
   type Mode = 'discover' | 'import';
@@ -29,10 +29,81 @@
   let enrolling = $state(false);
   let result = $state<{ created: number; failed: { name: string; error: string }[] } | null>(null);
 
+  // Saved discovery jobs (rerun every Settings → discovery interval)
+  let jobs = $state<DiscoveryJob[]>([]);
+  let jobInterval = $state(360);
+  let saveOpen = $state(false);
+  let jobName = $state('');
+  let savingJob = $state(false);
+  let jobError = $state('');
+  let deleting = $state<number | null>(null);
+  let reviewing = $state<number | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function loadJobs() {
+    clearTimeout(timer);
+    try {
+      const r = await api.get<{ jobs: DiscoveryJob[]; interval_minutes: number }>('/api/discovery/jobs');
+      // A job that just finished while its results are on screen: refresh them.
+      const finished = jobs.filter(j => j.running && r.jobs.some(n => n.id === j.id && !n.running)).map(j => j.id);
+      jobs = r.jobs; jobInterval = r.interval_minutes;
+      if (reviewing !== null && finished.includes(reviewing)) review(jobs.find(j => j.id === reviewing)!);
+    } catch { /* keep the last list */ }
+    timer = setTimeout(loadJobs, jobs.some(j => j.running) ? 3000 : 60000);
+  }
+
   onMount(async () => {
+    loadJobs();
     creds = await api.get<Credential[]>('/api/credentials').catch(() => []);
     if (creds.length === 1) credentialId = creds[0].id;
   });
+  onDestroy(() => clearTimeout(timer));
+
+  function portList() { return ports.split(/[\s,]+/).filter(Boolean).map(Number); }
+
+  async function saveJob() {
+    jobError = ''; savingJob = true;
+    try {
+      const j = await api.post<DiscoveryJob>('/api/discovery/jobs', { name: jobName, targets, ports: portList() });
+      saveOpen = false; jobName = '';
+      reviewing = j.id;
+      await loadJobs();
+    } catch (e: any) { jobError = e.message; }
+    finally { savingJob = false; }
+  }
+
+  async function runJob(j: DiscoveryJob) {
+    jobError = '';
+    try { await api.post(`/api/discovery/jobs/${j.id}/run`); reviewing = j.id; }
+    catch (e: any) { jobError = e.message; }
+    await loadJobs();
+  }
+
+  async function toggleJob(j: DiscoveryJob) {
+    jobError = '';
+    try { await api.put(`/api/discovery/jobs/${j.id}`, { enabled: !j.enabled }); }
+    catch (e: any) { jobError = e.message; }
+    await loadJobs();
+  }
+
+  async function deleteJob(j: DiscoveryJob) {
+    jobError = ''; deleting = null;
+    try { await api.delete(`/api/discovery/jobs/${j.id}`); if (reviewing === j.id) { reviewing = null; rows = []; scanInfo = ''; } }
+    catch (e: any) { jobError = e.message; }
+    await loadJobs();
+  }
+
+  async function review(j: DiscoveryJob) {
+    error = '';
+    try {
+      const full = await api.get<DiscoveryJob>(`/api/discovery/jobs/${j.id}`);
+      reviewing = j.id;
+      load(full.results ?? []);
+      const webux = rows.filter(x => x.is_webux).length;
+      scanInfo = `Results of “${full.name}” from ${ago(full.last_run_at)}: ${rows.length} responding, ${webux} look like Webux, ${full.new} not enrolled yet.`;
+      document.getElementById('review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (e: any) { error = e.message; }
+  }
 
   const selectable = (c: Candidate) => !c.error && !c.existing && !!c.cert;
 
@@ -44,9 +115,9 @@
   }
 
   async function scan() {
-    error = ''; scanInfo = ''; scanning = true; rows = [];
+    error = ''; scanInfo = ''; scanning = true; rows = []; reviewing = null;
     try {
-      const p = ports.split(/[\s,]+/).filter(Boolean).map(Number);
+      const p = portList();
       const r = await api.post<{ candidates: Candidate[]; scanned: number; seconds: number; partial: boolean }>(
         '/api/nodes/discover', { targets, ports: p });
       load(r.candidates ?? []);
@@ -135,7 +206,24 @@
       <button class="btn btn-primary" style="align-self:flex-end" onclick={scan} disabled={scanning || !targets.trim()}>
         {scanning ? 'Scanning…' : 'Scan'}
       </button>
+      <button class="btn" style="align-self:flex-end" onclick={() => { saveOpen = !saveOpen; jobError = ''; }} disabled={!targets.trim()}
+        title="Save this range as a job that reruns every {interval(jobInterval)}">◷ Save as job</button>
     </div>
+    {#if saveOpen}
+      <div class="row save-row">
+        <div class="field" style="flex:1">
+          <label for="d-jobname">Job name</label>
+          <input id="d-jobname" class="input" bind:value={jobName} placeholder="e.g. Office LAN"
+            onkeydown={(e) => e.key === 'Enter' && saveJob()} />
+        </div>
+        <button class="btn btn-primary" style="align-self:flex-end" onclick={saveJob} disabled={savingJob || !jobName.trim()}>
+          {savingJob ? 'Saving…' : 'Save and run now'}
+        </button>
+        <button class="btn btn-ghost" style="align-self:flex-end" onclick={() => (saveOpen = false)}>Cancel</button>
+      </div>
+      <p class="hint">Scans <code>{targets}</code> on port{portList().length === 1 ? '' : 's'} {portList().join(', ') || '8989'}
+        {jobInterval ? `every ${interval(jobInterval)}` : 'when you run it (scheduled runs are off in Settings)'}. New servers are listed for you to review; nothing is enrolled automatically.</p>
+    {/if}
     <p class="hint">IPv4 ranges up to a /22 (1,022 hosts). The scan only opens a TLS connection and loads the login page;
       no token is sent until you enroll a server.</p>
     {#if scanInfo}<p class="hint" style="color:var(--text-secondary)">{scanInfo}</p>{/if}
@@ -156,6 +244,60 @@
   {/if}
 </div>
 
+{#if mode === 'discover' && (jobs.length || jobError)}
+  <div class="card jobs-card" style="padding:0;margin-bottom:1rem">
+    <div class="jobs-head">
+      <div>
+        <span class="jobs-title">Saved discovery jobs</span>
+        <span class="hint" style="margin:0 0 0 0.5rem">
+          {#if jobInterval}rerun every {interval(jobInterval)}{:else}scheduled runs off{/if} · <a href="#/settings">change in Settings</a>
+        </span>
+      </div>
+    </div>
+    {#if jobError}<div class="alert alert-error" style="margin:0 1rem 0.75rem">{jobError}</div>{/if}
+    {#if jobs.length}
+      <table class="data-table">
+        <thead><tr><th>Name</th><th>Addresses</th><th>Last run</th><th>Found</th><th>Next run</th><th></th></tr></thead>
+        <tbody>
+          {#each jobs as j (j.id)}
+            <tr class:selected={reviewing === j.id} class:dim={!j.enabled}>
+              <td style="color:var(--text-primary);font-weight:500">{j.name}</td>
+              <td class="mono">{j.targets}<div class="hint" style="margin:0">port{j.ports.length === 1 ? '' : 's'} {j.ports.join(', ')}</div></td>
+              <td>
+                {#if j.running}<span class="badge badge-blue"><span class="spin">◌</span> scanning…</span>
+                {:else if !j.last_run_at}<span class="badge badge-gray">never</span>
+                {:else if j.last_status === 'error'}<span class="badge badge-red" title={j.last_error}>failed</span> <span class="hint">{ago(j.last_run_at)}</span>
+                {:else}
+                  <span class="badge {j.last_status === 'partial' ? 'badge-yellow' : 'badge-green'}" title="{j.last_scanned} address/port pairs in {j.last_seconds.toFixed(1)}s">{j.last_status === 'partial' ? 'partial' : 'ok'}</span>
+                  <span class="hint">{ago(j.last_run_at)}</span>
+                {/if}
+              </td>
+              <td>
+                {#if j.last_run_at}
+                  <span class="mono">{j.last_webux} Webux</span>
+                  {#if j.new}<span class="badge badge-green" style="margin-left:0.3rem">{j.new} new</span>{/if}
+                {:else}—{/if}
+              </td>
+              <td>{#if !j.enabled}<span class="badge badge-gray">paused</span>{:else if j.next_run_at}{until(j.next_run_at)}{:else}<span class="hint">manual</span>{/if}</td>
+              <td style="text-align:right;white-space:nowrap">
+                {#if deleting === j.id}
+                  <button class="btn btn-danger" onclick={() => deleteJob(j)}>Confirm delete</button>
+                  <button class="btn btn-ghost" onclick={() => (deleting = null)}>Cancel</button>
+                {:else}
+                  <button class="btn btn-ghost" onclick={() => review(j)} disabled={!j.last_run_at || j.running}>Review</button>
+                  <button class="btn btn-ghost" onclick={() => runJob(j)} disabled={j.running}>Run now</button>
+                  <button class="btn btn-ghost" onclick={() => toggleJob(j)}>{j.enabled ? 'Pause' : 'Resume'}</button>
+                  <button class="btn btn-ghost btn-danger" onclick={() => (deleting = j.id)}>Delete</button>
+                {/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </div>
+{/if}
+
 {#if error}<div class="alert alert-error" style="margin-bottom:1rem">{error}</div>{/if}
 {#if result}
   <div class="alert {result.failed.length ? 'alert-warn' : 'alert-info'}" style="margin-bottom:1rem">
@@ -165,7 +307,7 @@
 {/if}
 
 {#if rows.length}
-  <div class="card" style="padding:0;margin-bottom:1rem">
+  <div id="review" class="card" style="padding:0;margin-bottom:1rem;scroll-margin-top:1rem">
     <table class="data-table">
       <thead>
         <tr>
@@ -245,5 +387,11 @@
 .linkish { background: none; border: none; color: var(--accent); cursor: pointer; font-size: inherit; padding: 0; }
 .name-input { padding: 0.25rem 0.45rem; font-size: 0.8rem; min-width: 9rem; }
 tr.dim td { opacity: 0.55; }
+tr.selected td { background: var(--accent-dim); }
+.save-row { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px dashed var(--border-subtle); }
+.jobs-head { display: flex; align-items: center; justify-content: space-between; padding: 0.85rem 1rem 0.6rem; }
+.jobs-title { font-weight: 600; font-size: 0.9rem; color: var(--text-primary); }
+.spin { display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .check { display: flex; align-items: center; gap: 0.45rem; font-size: 0.82rem; color: var(--text-primary); margin-top: 0.875rem; cursor: pointer; }
 </style>

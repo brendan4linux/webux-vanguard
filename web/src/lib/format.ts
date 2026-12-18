@@ -37,3 +37,22 @@ export const statusBadge: Record<string, string> = {
 export function scoreClass(p: number): string {
   return p >= 75 ? 'good' : p >= 50 ? 'fair' : 'poor';
 }
+
+/** Time until a unix timestamp, e.g. "in 5h 20m". */
+export function until(ts: number): string {
+  if (!ts) return '—';
+  const s = Math.floor(ts - Date.now() / 1000);
+  if (s <= 60) return 'due now';
+  if (s < 3600) return `in ${Math.ceil(s / 60)}m`;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (h < 24) return m ? `in ${h}h ${m}m` : `in ${h}h`;
+  return `in ${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** "6 hours", "30 minutes", "1 day" for an interval in minutes. */
+export function interval(min: number): string {
+  if (!min) return 'off';
+  if (min % 1440 === 0) return `${min / 1440} day${min === 1440 ? '' : 's'}`;
+  if (min % 60 === 0) return `${min / 60} hour${min === 60 ? '' : 's'}`;
+  return `${min} minutes`;
+}
