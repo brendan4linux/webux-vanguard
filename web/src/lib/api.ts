@@ -60,6 +60,7 @@ export interface Operator {
   disabled: boolean;
   created_at: number;
   last_login_at: number;
+  idp_email: string;
 }
 
 export interface NodeInfo {
@@ -122,4 +123,40 @@ export interface Candidate {
   cert?: CertInfo;
   is_webux: boolean;
   existing?: string;
+}
+
+/** A saved network discovery scan that reruns on the Settings interval. */
+export interface DiscoveryJob {
+  id: number;
+  name: string;
+  targets: string;
+  ports: number[];
+  enabled: boolean;
+  created_at: number;
+  created_by: string;
+  last_run_at: number;
+  last_status: '' | 'ok' | 'partial' | 'error';
+  last_error?: string;
+  last_seconds: number;
+  last_scanned: number;
+  last_responding: number;
+  last_webux: number;
+  new: number;
+  running: boolean;
+  next_run_at: number;
+  results?: Candidate[];
+}
+
+export interface IdPSettings { issuer: string; client_id: string; has_secret: boolean; hosted_domain?: string }
+
+export interface AppSettings {
+  discovery: { interval_minutes: number; default_interval_minutes: number };
+  mfa: {
+    provider: 'local' | 'okta' | 'google';
+    public_url: string;
+    email_domain: string;
+    okta: IdPSettings;
+    google: IdPSettings;
+  };
+  mfa_info: { callback_url: string; operators: number; operators_on_idp: number };
 }
