@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
@@ -61,6 +62,9 @@ type Operator struct {
 	Disabled    bool   `json:"disabled"`
 	CreatedAt   int64  `json:"created_at"`
 	LastLoginAt int64  `json:"last_login_at"`
+	// IdPEmail is the account this operator must use at the external 2FA
+	// provider (Okta / Google), if one is configured.
+	IdPEmail string `json:"idp_email"`
 }
 
 // Session is an operator's login session.
@@ -108,12 +112,12 @@ func totpAAD(opID int64) string { return fmt.Sprintf("operator:%d:totp", opID) }
 
 // ── Operators ──────────────────────────────────────────────────────────────
 
-const opCols = `id, username, role, source, totp_enabled, disabled, created_at, last_login_at`
+const opCols = `id, username, role, source, totp_enabled, disabled, created_at, last_login_at, idp_email`
 
 func scanOperator(row interface{ Scan(...any) error }) (*Operator, error) {
 	var o Operator
 	var totp, dis int
-	if err := row.Scan(&o.ID, &o.Username, &o.Role, &o.Source, &totp, &dis, &o.CreatedAt, &o.LastLoginAt); err != nil {
+	if err := row.Scan(&o.ID, &o.Username, &o.Role, &o.Source, &totp, &dis, &o.CreatedAt, &o.LastLoginAt, &o.IdPEmail); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -223,6 +227,26 @@ func (s *Service) UpdateOperator(id int64, role string, disabled bool) error {
 	}
 	if disabled {
 		return s.DeleteOperatorSessions(id, "")
+	}
+	return nil
+}
+
+// SetIdPEmail links an operator to an account at the external 2FA
+// provider. Empty clears it.
+func (s *Service) SetIdPEmail(id int64, email string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email != "" {
+		a, err := mail.ParseAddress(email)
+		if err != nil || a.Address != email {
+			return errors.New("enter a plain email address, e.g. alex@example.com")
+		}
+	}
+	res, err := s.DB.Exec(`UPDATE operators SET idp_email=? WHERE id=?`, email, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

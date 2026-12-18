@@ -5,7 +5,8 @@
 
   let { onLogin }: { onLogin: () => void } = $props();
 
-  type Step = 'password' | 'verify' | 'enrol' | 'codes';
+  type Step = 'password' | 'verify' | 'enrol' | 'codes' | 'idp';
+  type MFAState = { mfa_method?: string; needs_enrolment?: boolean; idp_name?: string; idp_email?: string };
   let step = $state<Step>('password');
   let setupRequired = $state(false);
   let pam = $state(false);
@@ -23,6 +24,27 @@
 
   let focusEl = $state<HTMLInputElement>();
 
+  // External 2FA provider (Okta / Google)
+  let idpName = $state('');
+  let idpEmail = $state('');
+
+  function nextStep(m: MFAState): Step {
+    if (m.mfa_method && m.mfa_method !== 'totp') {
+      idpName = m.idp_name ?? 'your identity provider';
+      idpEmail = m.idp_email ?? '';
+      return 'idp';
+    }
+    return m.needs_enrolment ? 'enrol' : 'verify';
+  }
+
+  /** ?oidc=ok / ?oidc_error=… left in the hash by the IdP callback. */
+  function takeOIDCResult(): { ok: boolean; error: string } {
+    const q = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
+    const res = { ok: q.get('oidc') === 'ok', error: q.get('oidc_error') ?? '' };
+    if (res.ok || res.error) history.replaceState(null, '', window.location.pathname + '#/');
+    return res;
+  }
+
   async function goto(s: Step) {
     step = s; error = ''; code = '';
     if (s === 'enrol' && !enrol) await beginEnrol();
@@ -32,14 +54,19 @@
 
   onMount(async () => {
     try {
-      const st = await api.get<{ stage: string; needs_enrolment?: boolean; setup_required?: boolean; pam?: boolean; username?: string }>('/api/auth/state');
+      const st = await api.get<MFAState & { stage: string; setup_required?: boolean; pam?: boolean; username?: string }>('/api/auth/state');
       setupRequired = !!st.setup_required;
       pam = !!st.pam;
+      const oidc = takeOIDCResult();
       if (st.stage === 'password') {
         username = st.username ?? '';
-        await goto(st.needs_enrolment ? 'enrol' : 'verify');
+        const next = nextStep(st);
+        if (next === 'idp' && oidc.ok) { await completeIdP(); return; }
+        await goto(next);
+        if (oidc.error) error = oidc.error;
         return;
       }
+      if (oidc.error) error = oidc.error + ' Sign in again.';
     } catch { /* fall through to password */ }
     focusEl?.focus();
   });
@@ -48,9 +75,9 @@
     if (!username || !password) { error = 'Username and password are required'; return; }
     loading = true; error = '';
     try {
-      const r = await api.post<{ needs_enrolment: boolean }>('/api/auth/login', { username, password });
+      const r = await api.post<MFAState>('/api/auth/login', { username, password });
       password = '';
-      await goto(r.needs_enrolment ? 'enrol' : 'verify');
+      await goto(nextStep(r));
     } catch (e: any) { error = e.message; }
     finally { loading = false; }
   }
@@ -92,6 +119,28 @@
       error = e.message;
       if (e.status === 401 && /sign in again/.test(e.message)) { step = 'password'; enrol = null; }
       code = '';
+    } finally { loading = false; }
+  }
+
+  async function startIdP() {
+    loading = true; error = '';
+    try {
+      const r = await api.post<{ url: string }>('/api/auth/oidc/start');
+      window.location.href = r.url;
+    } catch (e: any) {
+      error = e.message; loading = false;
+      if (e.status === 401) step = 'password';
+    }
+  }
+
+  async function completeIdP() {
+    step = 'idp'; loading = true; error = '';
+    try {
+      await api.post('/api/auth/oidc/complete');
+      onLogin();
+    } catch (e: any) {
+      error = e.message;
+      if (e.status === 401 && /sign in again/.test(e.message)) step = 'password';
     } finally { loading = false; }
   }
 
@@ -165,6 +214,15 @@
       {/if}
       <button class="link-btn" onclick={startOver}>Cancel</button>
 
+    {:else if step === 'idp'}
+      <div class="step-title">Sign in with {idpName}</div>
+      <p class="step-text">Finish signing in at {idpName}{#if idpEmail}{' '}as <strong class="idp-email">{idpEmail}</strong>{/if}.
+        Vanguard checks that the account matches before letting you in.</p>
+      <button class="lf-btn" onclick={startIdP} disabled={loading}>
+        {loading ? 'Redirecting…' : `Continue with ${idpName}`}
+      </button>
+      <button class="link-btn" onclick={startOver}>Use a different account</button>
+
     {:else if step === 'codes'}
       <div class="step-title">2FA enabled</div>
       <div style="width:100%"><RecoveryCodes codes={recoveryCodes} /></div>
@@ -225,6 +283,7 @@
   margin-top: 0.75rem; cursor: pointer; font-family: var(--font-sans);
 }
 .link-btn:hover { color: var(--accent); }
+.idp-email { color: var(--accent); font-family: var(--font-mono); font-weight: 500; word-break: break-all; }
 .qr { border-radius: var(--r-md); background: #fff; padding: 6px; image-rendering: pixelated; }
 .secret {
   display: block; margin: 0.5rem 0 0.25rem; font-size: 0.85rem; color: var(--accent);

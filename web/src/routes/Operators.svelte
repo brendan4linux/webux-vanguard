@@ -15,12 +15,31 @@
   let formError = $state('');
   let busy = $state(false);
 
+  // Identity at the external 2FA provider (Settings → Two-factor authentication)
+  let mfa = $state<{ provider: string; email_domain: string } | null>(null);
+  let linking = $state<{ id: number; email: string } | null>(null);
+
+  async function saveLink(o: Operator) {
+    if (!linking) return;
+    error = ''; notice = '';
+    try {
+      await api.put(`/api/operators/${o.id}/idp-email`, { email: linking.email });
+      notice = linking.email ? `${o.username} will sign in as ${linking.email.toLowerCase()}.` : `Unlinked ${o.username}.`;
+      linking = null;
+    } catch (e: any) { error = e.message; }
+    await load();
+  }
+
   async function load() {
     try { ops = await api.get<Operator[]>('/api/operators'); error = ''; }
     catch (e: any) { error = e.message; }
     finally { loading = false; }
   }
-  onMount(load);
+  onMount(() => {
+    load();
+    api.get<{ mfa: { provider: string; email_domain: string } }>('/api/settings').then(r => (mfa = r.mfa)).catch(() => {});
+  });
+  let idpLabel = $derived(mfa?.provider === 'okta' ? 'Okta' : mfa?.provider === 'google' ? 'Google' : '');
 
   async function create() {
     busy = true; formError = '';
@@ -55,7 +74,7 @@
 <div class="page-header">
   <div>
     <h1>Operators</h1>
-    <div class="subtitle">Server accounts appear after their first sign-in · 2FA is mandatory for everyone</div>
+    <div class="subtitle">Server accounts appear after their first sign-in · 2FA is mandatory for everyone{#if idpLabel} · {idpLabel} sign-in for linked accounts{/if}</div>
   </div>
   <div class="actions">
     <button class="btn btn-primary" onclick={() => { form = { username: '', password: '', role: 'operator' }; formError = ''; open = true; }}>+ Add local account</button>
@@ -70,7 +89,7 @@
     <div class="skeleton" style="height:100px;margin:1rem"></div>
   {:else}
     <table class="data-table">
-      <thead><tr><th>Username</th><th>Sign-in</th><th>Role</th><th>2FA</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
+      <thead><tr><th>Username</th><th>Sign-in</th><th>Role</th><th>2FA</th>{#if idpLabel}<th>{idpLabel} account</th>{/if}<th>Status</th><th>Last sign-in</th><th></th></tr></thead>
       <tbody>
         {#each ops as o (o.id)}
           {@const self = o.id === session.operator?.id}
@@ -84,7 +103,26 @@
                 <option value="admin">admin</option>
               </select>
             </td>
-            <td>{#if o.totp_enabled}<span class="badge badge-green">enabled</span>{:else}<span class="badge badge-yellow">pending enrollment</span>{/if}</td>
+            <td>
+              {#if idpLabel && (o.idp_email || mfa?.email_domain)}<span class="badge badge-blue">{idpLabel}</span>
+              {:else if o.totp_enabled}<span class="badge badge-green">authenticator</span>
+              {:else}<span class="badge badge-yellow">pending enrollment</span>{/if}
+            </td>
+            {#if idpLabel}
+              <td class="mono" style="white-space:nowrap">
+                {#if linking?.id === o.id}
+                  <input class="input link-input" bind:value={linking.email} placeholder="name@example.com"
+                    onkeydown={(e) => e.key === 'Enter' && saveLink(o)} />
+                  <button class="btn btn-ghost" onclick={() => saveLink(o)}>Save</button>
+                  <button class="btn btn-ghost" onclick={() => (linking = null)}>Cancel</button>
+                {:else}
+                  {#if o.idp_email}{o.idp_email}
+                  {:else if mfa?.email_domain}<span class="dim" title="Default email domain from Settings">{o.username.toLowerCase()}@{mfa.email_domain}</span>
+                  {:else}<span class="dim">not linked</span>{/if}
+                  <button class="btn btn-ghost btn-sm" onclick={() => (linking = { id: o.id, email: o.idp_email })}>{o.idp_email ? 'Edit' : 'Link'}</button>
+                {/if}
+              </td>
+            {/if}
             <td>{#if o.disabled}<span class="badge badge-red">disabled</span>{:else}<span class="badge badge-green">active</span>{/if}</td>
             <td>{ago(o.last_login_at)}</td>
             <td style="text-align:right;white-space:nowrap">
@@ -134,3 +172,9 @@
     </div>
   </div>
 {/if}
+
+<style>
+.link-input { width: 14rem; padding: 0.2rem 0.45rem; font-size: 0.8rem; display: inline-block; }
+.dim { color: var(--text-tertiary); }
+.btn-sm { padding: 0.15rem 0.45rem; font-size: 0.72rem; }
+</style>

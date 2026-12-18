@@ -20,6 +20,7 @@
       items: [
         { href: '#/operators', icon: '◉', label: 'Operators' },
         { href: '#/audit',     icon: '≡', label: 'Audit Log' },
+        { href: '#/settings',  icon: '⚙', label: 'Settings' },
       ],
     }] : []),
   ]);

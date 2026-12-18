@@ -33,6 +33,7 @@ import (
 	"github.com/brendan4linux/webux-vanguard/internal/db"
 	"github.com/brendan4linux/webux-vanguard/internal/nodes"
 	"github.com/brendan4linux/webux-vanguard/internal/secrets"
+	"github.com/brendan4linux/webux-vanguard/internal/settings"
 )
 
 type harness struct {
@@ -41,6 +42,7 @@ type harness struct {
 	cli   *http.Client
 	auth  *auth.Service
 	clock time.Time
+	s     *Server
 }
 
 func newHarness(t *testing.T) *harness {
@@ -62,10 +64,14 @@ func newHarness(t *testing.T) *harness {
 	h.auth = &auth.Service{DB: d, Box: box, IdleTimeout: 30 * time.Minute, MaxLifetime: 12 * time.Hour,
 		Now: func() time.Time { return h.clock }}
 	store := &nodes.Store{DB: d, Box: box}
+	st := &settings.Store{DB: d, Box: box}
 	s := &Server{Auth: h.auth, Audit: &audit.Log{DB: d}, Nodes: store,
-		Poller: &nodes.Poller{Store: store, Interval: time.Hour},
-		Remote: &nodes.Remote{Store: store},
-		WebFS:  fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}, Version: "test"}
+		Poller:   &nodes.Poller{Store: store, Interval: time.Hour},
+		Remote:   &nodes.Remote{Store: store},
+		Settings: st, OIDC: &auth.OIDC{},
+		Jobs:  &nodes.JobRunner{Store: store, Interval: st.DiscoveryInterval, Timeout: 20 * time.Second},
+		WebFS: fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}, Version: "test"}
+	h.s = s
 	h.srv = httptest.NewTLSServer(s.Handler())
 	t.Cleanup(h.srv.Close)
 	h.cli = h.newClient()

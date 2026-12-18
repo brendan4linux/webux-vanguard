@@ -28,6 +28,7 @@ import (
 	"github.com/brendan4linux/webux-vanguard/internal/db"
 	"github.com/brendan4linux/webux-vanguard/internal/nodes"
 	"github.com/brendan4linux/webux-vanguard/internal/secrets"
+	"github.com/brendan4linux/webux-vanguard/internal/settings"
 	"github.com/brendan4linux/webux-vanguard/internal/tlsutil"
 )
 
@@ -41,6 +42,8 @@ const usage = `Usage:
   vanguard admin create   -username NAME [-role admin|operator]   local (non-PAM) account
   vanguard admin password -username NAME          set a new password
   vanguard admin reset-2fa -username NAME         force 2FA re-enrolment (local or PAM)
+  vanguard admin local-2fa                        switch 2FA back to authenticator codes
+                                                  (if Okta/Google sign-in is broken)
 
 Linux users in the pam.group (default "webux") sign in with their own
 password through PAM; they need no "admin create".
@@ -133,6 +136,20 @@ func serve(cfgPath string) error {
 	poller := &nodes.Poller{Store: store, Interval: d.cfg.PollInterval}
 	go poller.Run(ctx)
 
+	appSettings := &settings.Store{DB: d.db, Box: d.box}
+	jobs := &nodes.JobRunner{
+		Store:    store,
+		Interval: appSettings.DiscoveryInterval,
+		OnRun: func(j *nodes.DiscoveryJob, by string) {
+			detail := fmt.Sprintf("%s: %d responding, %d Webux, %d not enrolled", j.LastStatus, j.LastResponding, j.LastWebux, j.New)
+			if j.LastError != "" {
+				detail = "error: " + j.LastError
+			}
+			auditLog.Record(by, "discovery.job.run", j.Name, detail, "local", j.LastStatus != "error")
+		},
+	}
+	go jobs.Run(ctx)
+
 	go func() {
 		t := time.NewTicker(10 * time.Minute)
 		defer t.Stop()
@@ -170,7 +187,8 @@ func serve(cfgPath string) error {
 	srv := &api.Server{
 		Auth: d.auth, Audit: auditLog, Nodes: store, Poller: poller,
 		Remote: &nodes.Remote{Store: store},
-		WebFS:  dist, Version: version,
+		Jobs:   jobs, Settings: appSettings, OIDC: &auth.OIDC{},
+		WebFS: dist, Version: version,
 	}
 
 	tlsCfg, err := tlsutil.Load(tlsutil.Config{CertFile: d.cfg.TLSCertFile, KeyFile: d.cfg.TLSKeyFile, DataDir: d.cfg.DataDir})
@@ -212,7 +230,7 @@ func adminCmd(args []string) int {
 	username := fset.String("username", "", "operator username")
 	role := fset.String("role", auth.RoleAdmin, "admin or operator (create only)")
 	fset.Parse(args[1:])
-	if *username == "" {
+	if *username == "" && sub != "local-2fa" {
 		fmt.Fprintln(os.Stderr, "-username is required")
 		return 2
 	}
@@ -273,6 +291,16 @@ func adminCmd(args []string) int {
 		}
 		log.Record("cli", "operator.reset_2fa", op.Username, "", "local", true)
 		fmt.Println("2FA removed; the operator must enrol again at next sign-in.")
+	case "local-2fa":
+		st := &settings.Store{DB: d.db, Box: d.box}
+		prev := st.MFA().Provider
+		if err := st.ResetMFA(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		log.Record("cli", "settings.mfa", "", "provider "+prev+" → local (break-glass)", "local", true)
+		fmt.Println("2FA is back to authenticator codes for everyone. Okta/Google settings were kept;")
+		fmt.Println("operators who never set up an authenticator app will enrol at next sign-in.")
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return 2

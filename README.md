@@ -224,6 +224,31 @@ How it works:
   Vanguard's audit log as `node.remote` / `node.terminal`.
 - Needs Webux with `X-Webux-Act-As` (webux PR "act as operator") for correct attribution
   and the terminal; reads and actions work against older Webux, attributed to `sso`.
+
+## Saved discovery jobs
+
+On **Bulk Add → Network discovery**, *Save as job* stores an address range and ports as a named job. Jobs rerun every
+6 hours by default (Settings → Network discovery: 15 minutes to 7 days, or never). Each run is anonymous like a manual
+scan (TLS handshake + login page only, no token sent) and nothing is enrolled automatically: the jobs table shows how
+many Webux servers each run found and how many are not enrolled yet, and *Review* loads them into the usual enroll
+table. Runs, pauses and edits are in the audit log.
+
+## Two-factor providers (Okta / Google)
+
+Settings → Two-factor authentication chooses how operators finish signing in after the password / PAM check:
+
+- **Authenticator app** (default): Vanguard's own TOTP + recovery codes.
+- **Okta** or **Google**: OpenID Connect authorization code flow with PKCE and nonce. Register a web app at the
+  provider with the redirect URI shown on the page (`https://<vanguard>/api/auth/oidc/callback`), then paste the client
+  ID and secret (stored encrypted with `secret.key`). Okta is sent `prompt=login` so its MFA policy applies each time.
+  For Google you can require a Workspace domain (`hd`).
+
+Each operator is linked to an IdP email on the Operators page, or gets `username@<default domain>`. The ID token's
+verified email must match. Operators with no linked email keep using authenticator codes, so switching providers never
+locks anyone out; operators who are linked can't fall back to TOTP. The IdP callback only parks the result; the browser
+that holds the password-stage session cookie must then claim it, so a code from another browser can't upgrade a session.
+If the provider breaks, run `vanguard admin local-2fa` on the host to go back to authenticator codes.
+
 ## Security design
 
 | Area | Choice |

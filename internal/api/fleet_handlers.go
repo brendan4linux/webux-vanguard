@@ -128,28 +128,13 @@ func (s *Server) discover(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	addrs, err := nodes.ExpandTargets(req.Targets)
+	_, ports, err := nodes.ValidateScan(req.Targets, req.Ports)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	if len(req.Ports) == 0 {
-		req.Ports = []int{8989}
-	}
-	if len(req.Ports) > 4 {
-		writeError(w, 400, "scan at most 4 ports at a time")
-		return
-	}
-	for _, p := range req.Ports {
-		if p < 1 || p > 65535 {
-			writeError(w, 400, "invalid port")
-			return
-		}
-	}
-	if len(addrs)*len(req.Ports) > 2*nodes.MaxDiscoveryHosts {
-		writeError(w, 400, "too many address/port combinations; narrow the range")
-		return
-	}
+	req.Ports = ports
+	addrs, _ := nodes.ExpandTargets(req.Targets)
 	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 	defer cancel()
 	start := time.Now()

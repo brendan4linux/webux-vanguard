@@ -23,7 +23,9 @@ func (s *Server) authState(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"stage": sess.Stage, "username": op.Username}
 	if sess.Stage == auth.StagePassword {
-		resp["needs_enrolment"] = !op.TOTPEnabled
+		for k, v := range s.mfaState(op) {
+			resp[k] = v
+		}
 	} else {
 		resp["operator"] = op
 	}
@@ -69,12 +71,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, tok)
-	detail := "password accepted; awaiting 2FA"
+	st := s.mfaState(op)
+	via := "2FA"
+	if n, ok := st["idp_name"].(string); ok {
+		via = n + " sign-in"
+	}
+	detail := "password accepted; awaiting " + via
 	if op.Source == auth.SourcePAM {
-		detail = "PAM accepted, group " + s.Auth.PAM.Group + " ok, role " + op.Role + "; awaiting 2FA"
+		detail = "PAM accepted, group " + s.Auth.PAM.Group + " ok, role " + op.Role + "; awaiting " + via
 	}
 	s.Audit.Record(op.Username, "login.password", "", detail, ip, true)
-	writeJSON(w, 200, map[string]any{"stage": auth.StagePassword, "needs_enrolment": !op.TOTPEnabled})
+	st["stage"] = auth.StagePassword
+	writeJSON(w, 200, st)
 }
 
 // promote swaps a pending session for a brand-new full one (new token, so a
@@ -107,6 +115,9 @@ func (s *Server) verify2FA(w http.ResponseWriter, r *http.Request) {
 	op := operatorFrom(r)
 	if !s.mfaLimiter.Allow(clientIP(r)) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts; try again later")
+		return
+	}
+	if !s.requireTOTPMethod(w, r) {
 		return
 	}
 	if !op.TOTPEnabled {
@@ -145,6 +156,9 @@ func (s *Server) verify2FA(w http.ResponseWriter, r *http.Request) {
 // POST /api/auth/2fa/enrol/begin — new TOTP secret + QR code.
 func (s *Server) beginEnrol(w http.ResponseWriter, r *http.Request) {
 	op := operatorFrom(r)
+	if !s.requireTOTPMethod(w, r) {
+		return
+	}
 	if op.TOTPEnabled {
 		writeError(w, http.StatusConflict, "2FA is already enabled")
 		return
@@ -171,6 +185,9 @@ func (s *Server) beginEnrol(w http.ResponseWriter, r *http.Request) {
 // POST /api/auth/2fa/enrol/confirm — first code proves the app is set up.
 func (s *Server) confirmEnrol(w http.ResponseWriter, r *http.Request) {
 	op := operatorFrom(r)
+	if !s.requireTOTPMethod(w, r) {
+		return
+	}
 	if op.TOTPEnabled {
 		writeError(w, http.StatusConflict, "2FA is already enabled")
 		return

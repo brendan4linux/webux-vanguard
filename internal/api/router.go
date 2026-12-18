@@ -16,17 +16,21 @@ import (
 	"github.com/brendan4linux/webux-vanguard/internal/audit"
 	"github.com/brendan4linux/webux-vanguard/internal/auth"
 	"github.com/brendan4linux/webux-vanguard/internal/nodes"
+	"github.com/brendan4linux/webux-vanguard/internal/settings"
 )
 
 // Server bundles dependencies for handlers.
 type Server struct {
-	Auth    *auth.Service
-	Audit   *audit.Log
-	Nodes   *nodes.Store
-	Poller  *nodes.Poller
-	Remote  *nodes.Remote
-	WebFS   fs.FS
-	Version string
+	Auth     *auth.Service
+	Audit    *audit.Log
+	Nodes    *nodes.Store
+	Poller   *nodes.Poller
+	Remote   *nodes.Remote
+	Jobs     *nodes.JobRunner
+	Settings *settings.Store
+	OIDC     *auth.OIDC
+	WebFS    fs.FS
+	Version  string
 
 	loginLimiter *auth.RateLimiter
 	mfaLimiter   *auth.RateLimiter
@@ -52,11 +56,14 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/auth/state", s.authState)
 		r.Post("/auth/login", s.login)
 		r.Post("/auth/logout", s.logout)
+		r.Get("/auth/oidc/callback", s.oidcCallback)
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireStage(auth.StagePassword))
 			r.Post("/auth/2fa/verify", s.verify2FA)
 			r.Post("/auth/2fa/enrol/begin", s.beginEnrol)
 			r.Post("/auth/2fa/enrol/confirm", s.confirmEnrol)
+			r.Post("/auth/oidc/start", s.oidcStart)
+			r.Post("/auth/oidc/complete", s.oidcComplete)
 		})
 
 		// ── Fully authenticated ──
@@ -82,6 +89,16 @@ func (s *Server) Handler() http.Handler {
 				r.Post("/nodes/import/parse", s.parseImport)
 				r.Post("/nodes/bulk", s.bulkCreateNodes)
 
+				r.Get("/discovery/jobs", s.listJobs)
+				r.Post("/discovery/jobs", s.createJob)
+				r.Get("/discovery/jobs/{id}", s.getJob)
+				r.Put("/discovery/jobs/{id}", s.updateJob)
+				r.Delete("/discovery/jobs/{id}", s.deleteJob)
+				r.Post("/discovery/jobs/{id}/run", s.runJob)
+
+				r.Get("/settings", s.getSettings)
+				r.Put("/settings", s.putSettings)
+
 				r.Get("/credentials", s.listCredentials)
 				r.Post("/credentials", s.createCredential)
 				r.Put("/credentials/{id}", s.updateCredential)
@@ -96,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 				r.Put("/operators/{id}", s.updateOperator)
 				r.Delete("/operators/{id}", s.deleteOperator)
 				r.Post("/operators/{id}/reset-2fa", s.resetOperator2FA)
+				r.Put("/operators/{id}/idp-email", s.setOperatorIdPEmail)
 
 				r.Get("/audit", s.listAudit)
 			})
